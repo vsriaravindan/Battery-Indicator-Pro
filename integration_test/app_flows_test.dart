@@ -363,6 +363,13 @@ void main() {
       'brain ready after import',
       seconds: 30,
     );
+    // The host watcher grants usage access while the app runs; pick it up so
+    // the app list renders instead of the permission prompt.
+    await controller.refreshSystemState();
+    await pumpFor(const Duration(milliseconds: 500));
+    // Pull the database + engine state while the app is still installed.
+    await mark('E2E:DUMP:brain');
+    await pumpFor(const Duration(milliseconds: 1600));
     final usageOk = controller.usageAccess;
     final brainSource = controller.predictionSource;
     await mark('E2E:BRAIN:usage=$usageOk source=$brainSource windows=${controller.engine.onWindows} acc=${controller.engine.accN}');

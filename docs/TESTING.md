@@ -69,10 +69,13 @@ logcat (tag `BBOT`) and `scripts/e2e_watcher.sh` reacts:
 | `E2E:BATTERY:level=46,status=3,plugged=unplug,temp=360,voltage=3920` | runs `adb shell dumpsys battery ...` |
 | `E2E:SHOT:<name>` | pulls the in-app rendered PNG from `cache/e2e_shots/<name>.png` (falls back to `adb screencap`) |
 | `E2E:DUMP:notifications:<name>` | saves `dumpsys notification --noredact` to `artifacts/notifications-<name>.txt` |
+| `E2E:DUMP:brain` | pulls `databases/batterybot.db` and `files/engine_state.json` to `artifacts/` while the app is still installed |
 | `E2E:DONE` | stops the watcher |
 
-The watcher also grants `POST_NOTIFICATIONS` every couple of seconds while the
-test build is being installed so the system prompt never covers the UI.
+The watcher also grants `POST_NOTIFICATIONS` and `GET_USAGE_STATS` (usage
+access) every couple of seconds while the test build is being installed, so
+the system prompt never covers the UI and the learning engine can see the
+foreground app.
 
 ### Native checks after the flow
 
@@ -99,7 +102,7 @@ walks the battery from 64% to 61% with the app in the background, and checks:
 The `e2e-artifacts` upload contains:
 
 - `screenshots/*.png` — one in-app frame per checkpoint (1080 × 2400); 19 frames, including the four Brain screens
-- `brain-test.db`, `engine_state.json` — the learning database and model state pulled after the flow
+- `brain-test.db`, `engine_state.json` — the learning database and model state pulled by the watcher at the `E2E:DUMP:brain` marker, before `flutter test` uninstalls the app
 - `integration-test.txt`, `watcher.log`, `battery-log.txt`, `logcat-test.txt`
 - `notifications-ringing.txt`, `notifications-stopped.txt`, `notifications-final.txt`
 - `batterybot.db`, `batterybot_prefs.xml`, `services-final.txt`, `checks.txt`

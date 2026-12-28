@@ -69,8 +69,8 @@ fi
 echo "E2E_OK: integration flow passed with $n frames" | tee -a "$OUT/checks.txt"
 
 # ------------------------------------------- learning engine persistence
-adb exec-out run-as "$PKG" cat databases/batterybot.db > "$OUT/brain-test.db" 2>/dev/null
-adb exec-out run-as "$PKG" cat files/engine_state.json > "$OUT/engine_state.json" 2>/dev/null
+# The watcher pulled brain-test.db + engine_state.json from the running app
+# at the E2E:DUMP:brain marker; flutter test uninstalls the app when it ends.
 python3 - "$OUT/brain-test.db" "$OUT/engine_state.json" >> "$OUT/checks.txt" 2>&1 <<'PY'
 import json, os, sqlite3, sys
 db, state = sys.argv[1], sys.argv[2]

@@ -1203,7 +1203,9 @@ class _DataCard extends StatelessWidget {
             value: '${stats.usage} sessions',
             sub: controller.usageAccess
                 ? 'From Android usage access; newest sessions first.'
-                : 'Usage access is off, so no app sessions are recorded.',
+                : (stats.usage > 0
+                    ? 'Usage access is off; existing sessions stay until you clear learning data.'
+                    : 'Usage access is off, so no app sessions are recorded.'),
           ),
           _DataLine(
             icon: Icons.fact_check_outlined,

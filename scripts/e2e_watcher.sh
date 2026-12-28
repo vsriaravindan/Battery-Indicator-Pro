@@ -10,11 +10,14 @@
 #       pulls the in-app rendered frame from cache/e2e_shots/<name>.png
 #   E2E:DUMP:notifications:<name>
 #       saves `dumpsys notification --noredact` for inspection
+#   E2E:DUMP:brain
+#       pulls the learning database and engine state while the app is installed
 #   E2E:DONE
 #       stops the watcher
 #
-# It also grants POST_NOTIFICATIONS periodically while the test build is being
-# installed, so the permission prompt never covers the flow.
+# It also grants POST_NOTIFICATIONS and usage access periodically while the
+# test build is being installed, so the permission prompt never covers the flow
+# and the learning engine can see the foreground app.
 #
 #   bash scripts/e2e_watcher.sh [timeout-seconds]
 set -u
@@ -107,6 +110,7 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
   # Keep granting while flutter installs / reinstalls the test build.
   if [ $((now - last_grant)) -ge 2 ]; then
     adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+    adb shell appops set "$PKG" GET_USAGE_STATS allow >/dev/null 2>&1 || true
     last_grant=$now
   fi
 
@@ -129,6 +133,11 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
           name="${marker#E2E:DUMP:notifications:}"
           adb shell dumpsys notification --noredact > "$OUT/notifications-$name.txt" 2>&1
           log "dumped notifications-$name"
+          ;;
+        E2E:DUMP:brain)
+          adb exec-out run-as "$PKG" cat databases/batterybot.db > "$OUT/brain-test.db" 2>/dev/null || true
+          adb exec-out run-as "$PKG" cat files/engine_state.json > "$OUT/engine_state.json" 2>/dev/null || true
+          log "dumped learning database + engine state"
           ;;
         E2E:DONE)
           saw_done=1
@@ -157,6 +166,10 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
             E2E:DUMP:notifications:*)
               name="${marker#E2E:DUMP:notifications:}"
               adb shell dumpsys notification --noredact > "$OUT/notifications-$name.txt" 2>&1
+              ;;
+            E2E:DUMP:brain)
+              adb exec-out run-as "$PKG" cat databases/batterybot.db > "$OUT/brain-test.db" 2>/dev/null || true
+              adb exec-out run-as "$PKG" cat files/engine_state.json > "$OUT/engine_state.json" 2>/dev/null || true
               ;;
           esac
         done < "$OUT/.markers.tmp"
