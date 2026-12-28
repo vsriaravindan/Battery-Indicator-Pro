@@ -14,12 +14,12 @@ native Kotlin monitor, keeping the features people rely on and adding more.
 
 ## Download
 
-Prebuilt release APKs (14.0.0, debug-signed, minSdk 26):
+Prebuilt release APKs (14.1.0, debug-signed, minSdk 26):
 
 | Build | File | Size | SHA-256 |
 | --- | --- | --- | --- |
-| Standard — `com.darshancomputing.BatteryIndicatorPro`, all ABIs | [`dist/batterybot-pro-14.0.0.apk`](dist/batterybot-pro-14.0.0.apk) | 51.6 MB | `46995cc6304487ebc27edc29d340ad15886a00cc9fb24599538096622b420456` |
-| Install-alongside — `com.darshancomputing.BatteryIndicatorPro.next`, "BatteryBot Pro Next", arm64 | [`dist/batterybot-pro-next-14.0.0-arm64.apk`](dist/batterybot-pro-next-14.0.0-arm64.apk) | 18.4 MB | `db1b0a183070afb36d2fbf46f46e2f31ece11925af64fd6ba1d797ea23ebca03` |
+| Standard — `com.darshancomputing.BatteryIndicatorPro`, all ABIs | [`dist/batterybot-pro-14.1.0.apk`](dist/batterybot-pro-14.1.0.apk) | 52.0 MB | `eff1a0e3408c800ee17dac1f6b6f2d6a81e33f33cdb8e1990b581479b9f9b3bf` |
+| Install-alongside — `com.darshancomputing.BatteryIndicatorPro.next`, "BatteryBot Pro Next", arm64 | [`dist/batterybot-pro-next-14.1.0-arm64.apk`](dist/batterybot-pro-next-14.1.0-arm64.apk) | 18.5 MB | `e672869c1996efd370e82a775b41b5a6e3dd566b57f9a8de2c26a16233870ed8` |
 
 - The standard build uses the same application ID as BatteryBot Pro, so it
   installs as an update over the Play Store version only if signatures match;
@@ -27,8 +27,8 @@ Prebuilt release APKs (14.0.0, debug-signed, minSdk 26):
   app's private database and is removed with it).
 - The `.next` build installs alongside the store app (separate package id,
   second icon "BatteryBot Pro Next") and never collides with the store
-  signature. It updates in place over an earlier 13.0.0 `.next` build because
-  both are signed with the same debug key.
+  signature. It updates in place over earlier 13.0.0 / 14.0.0 `.next` builds
+  because all are signed with the same debug key.
 
 ## What it does
 
@@ -184,13 +184,16 @@ Prebuilt release APKs (14.0.0, debug-signed, minSdk 26):
 | ![Ringing alarm](docs/screenshots/10_alarm_ringing.png) | ![Settings](docs/screenshots/12_settings_dark.png) |
 | ![Battery brain](docs/screenshots/16_brain_top.png) | ![Accuracy and charging](docs/screenshots/17_brain_why_accuracy.png) |
 | ![Charging curve](docs/screenshots/18_brain_charging.png) | ![Learning data](docs/screenshots/19_brain_data.png) |
+| ![Charging forecast](docs/screenshots/20_brain_charge_top.png) | ![Live charger](docs/screenshots/21_brain_charge_live.png) |
+| ![Charger card](docs/screenshots/22_dashboard_charger.png) | |
 
 All screenshots in `docs/screenshots/` are captured from the real debug APK on
 an Android 14 emulator by the end-to-end flow (see [docs/TESTING.md](docs/TESTING.md)).
-The Brain frames use a deterministic seeded session imported through the native
+The Brain frames use deterministic seeded sessions imported through the native
 `importLearningData` endpoint (Chrome at 24 %/h and Maps at 12 %/h over 20
-discharge windows) so the learned forecast, scored accuracy and app list are
-reproducible in CI.
+discharge windows; two fast-charger sessions plus a live 30→60% session at
+5000 mA × 4400 mV for the charger frames) so the learned forecasts, scored
+accuracy, app list and charger profile are reproducible in CI.
 
 ## Build and run
 
@@ -231,8 +234,9 @@ The emulator end-to-end flow and its host-side watcher are documented in
 runs the unit/widget tests and, on an Android 14 emulator, the full flow plus
 native checks (service, notification, SQLite log, widget on the home screen,
 learning tables and engine state, live telemetry sample, and a learned charger
-profile with live watts). Verified green on fork run 52293717579 for 14.0.0 and
-the 14.1.0 run linked in the changelog / commit history.
+profile with live watts). Verified green on:
+- 14.1.0 — [fork run 52318702449](https://github.com/vsriaravindan/Battery-Indicator-Pro/actions/runs/52318702449) (22 emulator frames, `BRAIN_OK`, `CHARGE_OK`, `TELEMETRY_OK`)
+- 14.0.0 — [fork run 52293717579](https://github.com/vsriaravindan/Battery-Indicator-Pro/actions/runs/52293717579)
 
 ### Regenerating artwork
 

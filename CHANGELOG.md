@@ -51,7 +51,12 @@ phone is actually pulling.
   pulse.
 - 93 unit, controller and widget tests; emulator flow now also verifies a
   seeded charger learn → match → live-watts → dashboard charger card sequence
-  (`CHARGE_OK`).
+  (`CHARGE_OK`, measured 22.0 W, ETA 30.7 min against a 30.7 min true remaining
+  time from 60%, 22 frames total). Green run:
+  https://github.com/vsriaravindan/Battery-Indicator-Pro/actions/runs/52318702449
+- Also adds `colorMode` to the activity's `configChanges`: a system dynamic-colour
+  change no longer recreates MainActivity (which killed a running test/UI
+  isolate and could interrupt an in-progress charging session UI).
 
 ## 14.0.0 — BatteryBrain
 
