@@ -155,9 +155,13 @@ class _ForecastHero extends StatelessWidget {
         big = 'Full in ${formatDurationShort(lf.predMs)}';
         range = 'Likely ${formatDurationShort(lf.loMs)} – ${formatDurationShort(lf.hiMs)} · 80% range';
         final bits = <String>['$plug charger'];
-        if (ci?.profileName != null) bits.add(ci!.profileName!);
-        if (ci?.watts != null && ci!.watts! > 0) {
-          bits.add('~${ci.watts!.toStringAsFixed(ci.watts! >= 10 ? 0 : 1)} W into battery');
+        final named = ci?.profileName;
+        if (named != null) bits.add(named);
+        final watts = ci?.watts;
+        // Automatic names already carry the wattage ("Fast charger · ~22 W");
+        // custom names don't, so append the measured watts for those.
+        if (watts != null && watts > 0 && (named == null || !named.contains(' W'))) {
+          bits.add('~${watts.toStringAsFixed(watts >= 10 ? 0 : 1)} W into battery');
         }
         basis = bits.join(' · ');
         detail = '${_clockAt(lf.ts + lf.predMs)} at the current pace'
