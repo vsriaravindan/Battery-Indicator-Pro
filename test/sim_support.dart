@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+
+import 'package:batterybot_pro/core/learning_engine.dart';
 import 'package:batterybot_pro/core/models.dart';
 import 'package:batterybot_pro/core/telemetry.dart';
 
@@ -16,6 +19,8 @@ TelemetrySample sample({
   int bright = 128,
   int boot = 1000,
   String net = 'wifi',
+  int? currentMa,
+  int voltageMv = 3900,
 }) {
   return TelemetrySample(
     id: id,
@@ -24,8 +29,8 @@ TelemetrySample sample({
     status: status,
     plugged: plugged,
     tempC: temp,
-    voltageMv: 3900,
-    currentMa: null,
+    voltageMv: voltageMv,
+    currentMa: currentMa,
     chargeMah: null,
     screenOn: screen,
     fg: fg,
@@ -126,3 +131,56 @@ List<TelemetrySample> buildOffSim({
   return out;
 }
 
+
+
+/// Simulates a charging session from [startLevel] to [endLevel] following
+/// per-band ms/% [bands]; current/voltage give a battery-side wattage.
+List<TelemetrySample> buildChargeSim({
+  required List<double> bands,
+  required int startTs,
+  int startId = 1,
+  int startLevel = 20,
+  int endLevel = 100,
+  int step = 5,
+  int? currentMa = 5000,
+  int voltageMv = 4400,
+  bool fullEnd = true,
+  bool unplug = true,
+}) {
+  final out = <TelemetrySample>[];
+  var ts = startTs;
+  var id = startId;
+  var level = startLevel;
+  out.add(sample(
+    id: id++,
+    ts: ts,
+    level: level,
+    status: BbStatus.charging,
+    plugged: BbPlugged.ac,
+    currentMa: currentMa,
+    voltageMv: voltageMv,
+  ));
+  while (level < endLevel) {
+    final next = math.min(endLevel, level + step);
+    var dt = 0.0;
+    for (var p = level; p < next; p++) {
+      dt += bands[LearningEngine.bandFor(p)];
+    }
+    ts += dt.round();
+    level = next;
+    final end = fullEnd && level >= 100;
+    out.add(sample(
+      id: id++,
+      ts: ts,
+      level: level,
+      status: end ? BbStatus.full : BbStatus.charging,
+      plugged: BbPlugged.ac,
+      currentMa: currentMa,
+      voltageMv: voltageMv,
+    ));
+  }
+  if (unplug) {
+    out.add(sample(id: id++, ts: ts + 60000, level: level, currentMa: currentMa, voltageMv: voltageMv));
+  }
+  return out;
+}

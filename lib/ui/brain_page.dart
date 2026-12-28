@@ -7,6 +7,7 @@ import '../core/brain.dart';
 import '../core/format.dart';
 import '../core/learning_engine.dart';
 import '../core/models.dart';
+import 'charger_dialogs.dart';
 import 'kit.dart';
 import 'theme.dart';
 
@@ -149,11 +150,18 @@ class _ForecastHero extends StatelessWidget {
       detail = '';
     } else if (lf.kind == 'charge') {
       final plug = snap.pluggedLabel;
+      final ci = lf.charge;
       if (lf.ready) {
         big = 'Full in ${formatDurationShort(lf.predMs)}';
         range = 'Likely ${formatDurationShort(lf.loMs)} – ${formatDurationShort(lf.hiMs)} · 80% range';
-        basis = '$plug charger · taper learned from ${lf.chargeSessions} ${lf.chargeSessions == 1 ? 'session' : 'sessions'}';
-        detail = '${_clockAt(lf.ts + lf.predMs)} at the current pace';
+        final bits = <String>['$plug charger'];
+        if (ci?.profileName != null) bits.add(ci!.profileName!);
+        if (ci?.watts != null && ci!.watts! > 0) {
+          bits.add('~${ci.watts!.toStringAsFixed(ci.watts! >= 10 ? 0 : 1)} W into battery');
+        }
+        basis = bits.join(' · ');
+        detail = '${_clockAt(lf.ts + lf.predMs)} at the current pace'
+            '${ci?.matched == true ? '' : ' · plug-type curve, charger still learning'}';
         confidence = _confidenceLabel(lf.q, lf.windows, 40);
       } else {
         big = 'Learning this charger';
@@ -541,13 +549,12 @@ class _WhyCard extends StatelessWidget {
   }
 
   static List<RatePart> _chargeParts(LearningEngine engine, int plug, int level) {
-    final cat = LearningEngine.plugCategory(plug);
+    final bands = engine.effectiveChargeBands(plug);
     final out = <RatePart>[];
     for (var b = 0; b < 5; b++) {
       final lo = b * 20;
       final hi = b == 4 ? 100 : (b + 1) * 20;
-      final points = (lo == 80) ? 20 : 20;
-      final minutes = engine.chargeRates[cat][b] * points / 60000.0;
+      final minutes = bands[b] * 20 / 60000.0;
       final current = level >= lo && level < hi;
       out.add(RatePart(
         key: 'band$b',
@@ -1038,16 +1045,55 @@ class _ChargingCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final summaries = chargeSummaries(controller.engine);
     final snap = controller.snapshot;
+    final lf = controller.learnedForecast;
+    final ci = lf != null && lf.kind == 'charge' ? lf.charge : null;
     final charging = snap.charging && snap.pluggedIn;
+    final profiles = chargerProfiles(
+      controller.engine,
+      activeProfileId: charging ? (ci?.profileId ?? 0) : 0,
+    );
+    final summaries = chargeSummaries(controller.engine);
     return BbCard(
       key: const Key('brain_charging_card'),
       radius: 24,
-      padding: const EdgeInsets.fromLTRB(14, 6, 14, 12),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (charging && ci != null && lf != null) ...[
+            _LiveChargeBlock(controller: controller, forecast: lf, info: ci),
+            const SizedBox(height: 6),
+            Divider(height: 18, color: p.border.withValues(alpha: 0.6)),
+          ],
+          Text(
+            'SAVED CHARGERS',
+            style: manrope(9.5, weight: FontWeight.w800, color: p.muted, letterSpacing: 1.1),
+          ),
+          const SizedBox(height: 2),
+          if (profiles.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                'No chargers learned yet. Plug in and charge — every charger gets its own learned curve and a name once it has charged for a few minutes.',
+                style: manrope(12, color: p.muted, height: 1.4),
+              ),
+            )
+          else
+            for (var i = 0; i < profiles.length; i++) ...[
+              if (i > 0) Divider(height: 1, color: p.border.withValues(alpha: 0.55)),
+              _ChargerRow(
+                key: Key('charger_row_${profiles[i].id}'),
+                summary: profiles[i],
+                onRename: () => showChargerRenameDialog(context, controller, profiles[i].id),
+              ),
+            ],
+          const SizedBox(height: 10),
+          Text(
+            'PLUG-TYPE FALLBACK',
+            style: manrope(9.5, weight: FontWeight.w800, color: p.muted, letterSpacing: 1.1),
+          ),
+          const SizedBox(height: 2),
           for (var i = 0; i < summaries.length; i++) ...[
             if (i > 0) Divider(height: 1, color: p.border.withValues(alpha: 0.6)),
             _ChargePlugRow(
@@ -1058,8 +1104,185 @@ class _ChargingCard extends StatelessWidget {
           ],
           const SizedBox(height: 6),
           Text(
-            'Times are predicted from your own charge sessions on each plug type; until enough data exists, sensible defaults are shown.',
+            'Time-to-full blends three layers: your plug-type curve, the matched charger profile, and the pace of the current session. '
+            'Watts are measured at the battery (voltage × current) — wall power is higher, and a hot phone charges slower.',
             style: manrope(11.5, color: p.muted, height: 1.35),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LiveChargeBlock extends StatelessWidget {
+  const _LiveChargeBlock({required this.controller, required this.forecast, required this.info});
+
+  final AppController controller;
+  final LearningForecast forecast;
+  final ChargeInfo info;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final tone = chargerTierColors(p, info.tier);
+    final watts = info.watts;
+    final speed = watts != null && watts > 0
+        ? '~${watts.toStringAsFixed(watts >= 10 ? 0 : 1)} W'
+        : 'Measuring…';
+    final name = info.profileName ?? 'Identifying charger…';
+    final pace = info.pctPerMin != null ? '${info.pctPerMin!.toStringAsFixed(1)} %/min' : null;
+    final eta = forecast.ready ? '${formatDurationShort(forecast.predMs)} to full' : null;
+    final detail = [?pace, ?eta].join(' · ');
+    final gain = info.sessionGainPct;
+    final mins = info.sessionMinutes;
+    final session = gain != null && mins != null && gain >= 1
+        ? 'This session +${gain.round()}% in ${formatDurationShort((mins * 60000).round())}'
+        : 'Into battery, not wall';
+    final profileId = info.profileId;
+    return Column(
+      key: const Key('charge_live'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(color: tone.bg, borderRadius: BorderRadius.circular(13)),
+              child: Icon(Icons.bolt_rounded, size: 22, color: tone.fg),
+            ),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    name,
+                    key: const Key('charge_live_name'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: sora(15.5, weight: FontWeight.w700, color: p.text, letterSpacing: -0.2),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    detail.isEmpty ? 'Measuring charging speed…' : detail,
+                    key: const Key('charge_live_detail'),
+                    style: manrope(12, color: p.muted),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            ShadePill(
+              chargeTierLabel(info.tier),
+              key: const Key('charge_live_tier'),
+              dense: true,
+              fg: tone.fg,
+              bg: tone.bg,
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Text(
+              speed,
+              key: const Key('charge_live_watts'),
+              style: sora(26, weight: FontWeight.w700, color: p.text, letterSpacing: -0.8, height: 1.05),
+            ),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Text(session, style: manrope(11.5, color: p.muted, height: 1.3)),
+            ),
+            if (profileId != null && !info.userNamed)
+              TextButton(
+                key: const Key('name_charger_live'),
+                onPressed: () => showChargerRenameDialog(context, controller, profileId),
+                child: const Text('Name'),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _ChargerRow extends StatelessWidget {
+  const _ChargerRow({super.key, required this.summary, required this.onRename});
+
+  final ChargerProfileSummary summary;
+  final VoidCallback onRename;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final tone = chargerTierColors(p, summary.tier);
+    final detail = [
+      if (summary.peakWatts != null) 'peak ~${summary.peakWatts!.round()} W',
+      '${summary.sessions} ${summary.sessions == 1 ? 'session' : 'sessions'}',
+    ].join(' · ');
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 9),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(color: tone.bg, borderRadius: BorderRadius.circular(11)),
+            child: Icon(Icons.power_rounded, size: 18, color: tone.fg),
+          ),
+          const SizedBox(width: 11),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        summary.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: manrope(13.5, weight: FontWeight.w700, color: p.text),
+                      ),
+                    ),
+                    if (summary.active) ...[
+                      const SizedBox(width: 6),
+                      ShadePill('NOW', dense: true, fg: p.onAccent, bg: p.accent),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(detail, style: manrope(11.5, color: p.muted, height: 1.3)),
+                    ),
+                    const SizedBox(width: 6),
+                    ShadePill(chargeTierLabel(summary.tier), dense: true, fg: tone.fg, bg: tone.bg),
+                  ],
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  '${formatDurationShort(summary.ms0to50)} to 50%  ·  50–80% ${formatDurationShort(summary.ms50to80)}  ·  80–100% ${formatDurationShort(summary.ms80to100)}',
+                  style: manrope(11.5, color: p.muted, height: 1.3),
+                ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton(
+                    key: Key('rename_charger_${summary.id}'),
+                    onPressed: onRename,
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      minimumSize: const Size(0, 30),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: Text(summary.userNamed ? 'Rename' : 'Name this charger'),
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
       ),

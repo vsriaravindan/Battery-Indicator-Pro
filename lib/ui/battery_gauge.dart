@@ -15,6 +15,7 @@ class BatteryGauge extends StatefulWidget {
     this.charging = false,
     this.size = 250,
     this.stroke = 20,
+    this.pulseMs = 2100,
     this.child,
   });
 
@@ -26,6 +27,10 @@ class BatteryGauge extends StatefulWidget {
   final bool charging;
   final double size;
   final double stroke;
+
+  /// Duration of one pulse around the arc while charging. Faster chargers get
+  /// a quicker pulse.
+  final int pulseMs;
   final Widget? child;
 
   @override
@@ -38,13 +43,17 @@ class _BatteryGaugeState extends State<BatteryGauge> with SingleTickerProviderSt
   @override
   void initState() {
     super.initState();
-    _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 2100));
+    _pulse = AnimationController(vsync: this, duration: Duration(milliseconds: widget.pulseMs));
     if (widget.charging) _pulse.repeat();
   }
 
   @override
   void didUpdateWidget(covariant BatteryGauge oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.pulseMs != oldWidget.pulseMs) {
+      _pulse.duration = Duration(milliseconds: widget.pulseMs);
+      if (widget.charging && _pulse.isAnimating) _pulse.repeat();
+    }
     if (widget.charging && !_pulse.isAnimating) {
       _pulse.repeat();
     } else if (!widget.charging && _pulse.isAnimating) {

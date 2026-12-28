@@ -353,6 +353,19 @@ class AppController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// Renames a learned charger profile (blank returns to the automatic name)
+  /// and persists the engine state so the name survives restarts.
+  Future<bool> renameCharger(int profileId, String name) async {
+    final ok = engine.renameCharger(profileId, name);
+    if (!ok) return false;
+    try {
+      await bridge.writeEngineState(engine.toJsonString());
+    } catch (_) {}
+    _recompute();
+    if (!_disposed) notifyListeners();
+    return true;
+  }
+
   /// Pull-to-refresh / app-resume refresh.
   Future<void> refreshAll() async {
     try {

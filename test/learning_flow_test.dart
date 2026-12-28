@@ -252,6 +252,97 @@ void main() {
     });
   });
 
+  group('charging charger profiles', () {
+    const fastBands = [30000.0, 30000.0, 32000.0, 35000.0, 60000.0];
+
+    /// Snapshot charging at 62% (22 W into battery) with an active session
+    /// that started at 20% on the fast charger.
+    FakeBatteryBridge seededChargingBridge() {
+      final sim = buildChargeSim(
+        bands: fastBands,
+        startTs: kBaseTs,
+        startLevel: 20,
+        endLevel: 62,
+        step: 6,
+        fullEnd: false,
+        unplug: false,
+      );
+      final lastTs = sim.last.ts;
+      final bridge = FakeBatteryBridge(
+        snapshot: snap(percent: 62, status: BbStatus.charging, plugged: BbPlugged.ac, ts: lastTs + 5000),
+      );
+      bridge.seedTelemetry(sim);
+      return bridge;
+    }
+
+    test('learned charging forecast uses the live charger profile, watts and tier', () async {
+      final bridge = seededChargingBridge();
+      final c = AppController(bridge: bridge);
+      await c.init();
+      await flush();
+
+      expect(c.engine.profiles, hasLength(1));
+      final profile = c.engine.profiles.first;
+      expect(profile.sessions, 0, reason: 'the session is still in progress');
+      expect(c.predictionSource, 'learned');
+      expect(c.prediction!.charged, isTrue);
+
+      final lf = c.learnedForecast!;
+      expect(lf.kind, 'charge');
+      expect(lf.ready, isTrue);
+      final info = lf.charge!;
+      expect(info.matched, isTrue);
+      expect(info.profileId, profile.id);
+      expect(info.profileName, contains('Fast charger'));
+      expect(info.userNamed, isFalse);
+      expect(info.watts, closeTo(22.0, 0.5));
+      expect(info.tier, 'fast');
+      expect(info.pctPerMin, isNotNull);
+      expect(info.sessionGainPct, 42);
+      expect(lf.loMs, lessThan(lf.predMs));
+      expect(lf.hiMs, greaterThan(lf.predMs));
+      // 62 -> 100 on the fast curve is roughly 30 minutes.
+      expect(lf.predMs, closeTo(44 * 60000, 14 * 60000));
+      expect(bridge.lastEngineEta, isNotNull);
+      final eta = jsonDecode(bridge.lastEngineEta!) as Map<String, dynamic>;
+      expect(eta['charged'], true);
+      expect(eta['atMs'], c.prediction!.predictedAtMs);
+      c.dispose();
+    });
+
+    test('renameCharger stores the name in engine state and survives a restart', () async {
+      final bridge = seededChargingBridge();
+      final c = AppController(bridge: bridge);
+      await c.init();
+      await flush();
+      final id = c.engine.profiles.first.id;
+
+      expect(await c.renameCharger(id, '  My 67W Realme  '), isTrue);
+      final p = c.engine.profileById(id)!;
+      expect(p.name, 'My 67W Realme');
+      expect(c.engine.chargerDisplayName(p), 'My 67W Realme');
+      expect(c.learnedForecast!.charge!.profileName, 'My 67W Realme');
+      expect(c.learnedForecast!.charge!.userNamed, isTrue);
+      expect(bridge.engineState, contains('My 67W Realme'));
+
+      expect(await c.renameCharger(999, 'Nope'), isFalse);
+      c.dispose();
+
+      final c2 = AppController(bridge: bridge);
+      await c2.init();
+      await flush();
+      expect(c2.engine.profiles, hasLength(1));
+      expect(c2.engine.chargerDisplayName(c2.engine.profiles.first), 'My 67W Realme');
+      expect(c2.learnedForecast!.charge!.profileName, 'My 67W Realme');
+
+      // A blank name falls back to the automatic label.
+      expect(await c2.renameCharger(id, '   '), isTrue);
+      expect(c2.engine.profiles.first.name, isNull);
+      expect(c2.learnedForecast!.charge!.profileName, contains('Fast charger'));
+      c2.dispose();
+    });
+  });
+
   group('brain report helpers', () {
     test('humanizePackage and appLabelFor produce friendly names', () {
       expect(humanizePackage('com.instagram.android'), 'Instagram');

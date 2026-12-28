@@ -1,5 +1,58 @@
 # Changelog
 
+## 14.1.0 — chargers, live watts and accurate charging time
+
+Charging is now learned per charger and the charging screen shows what the
+phone is actually pulling.
+
+### New
+
+- **Charger profiles**: every charging session is fingerprinted by plug type,
+  per-band pace and measured battery-side watts. Sessions cluster into saved
+  chargers (e.g. "Fast charger · ~22 W"); new chargers are created
+  automatically after a few percent of charge, matched within a few samples on
+  later plug-ins, and can be renamed ("My 67W Realme", "Office 18W"). Up to 12
+  chargers are kept; names and curves persist in the engine state.
+- **Live charger card on the dashboard** while charging: charger name or
+  "Identifying charger…", measured watts into the battery, %/min, peak watts,
+  session gain, and a speed tier pill (Standard <10 W, Fast 10–30 W, Super fast
+  30–60 W, Ultra fast 60 W+), with a one-tap Name action.
+- **Speed-coloured charging animation**: the gauge gradient and pulse speed
+  follow the measured tier — standard (blue, slow pulse), fast (mint→lime),
+  super fast (lime→amber, faster), ultra fast (amber→coral, fastest). Colour
+  reflects measured battery-side power, not the charger's advertised rating.
+- **Three-layer time-to-full estimate**: the learned plug-type curve, shrunk
+  toward the matched charger profile's own learned taper, then scaled to the
+  current session's observed pace and blended with bands already observed in
+  this session. A slow or hot session stretches the ETA; a charger far off the
+  learned curve is handled as a new/unproven charger with a wider live
+  adaptation range instead of being forced into the old curve.
+- **Adaptive charging range**: 80% ranges for charge forecasts now come from
+  scored completed-charge forecasts plus a confidence bump while a charger is
+  still unproven, so the range narrows as chargers learn.
+- **Brain → Charging** now shows the live session block (watts, %/min,
+  session gain, tier), saved chargers with learned 0–50 / 50–80 / 80–100%
+  times and rename controls, plus the plug-type fallback curves. The "Why this
+  estimate" card for charging shows the live effective taper by band.
+- **History** labels charging sessions with the recognised charger name.
+- **Charging cadence**: the background monitor samples every 30 s while
+  charging even with the screen off (previously 2 min), feeding fresher watts
+  and pace into the profile and ETA.
+
+### Under the hood
+
+- Engine: `ChargerProfile`, `ChargeTrail` per-session observations and power
+  stats, `ChargeInfo` on charging forecasts, `ChargingSessionRecord` history,
+  hierarchical band blending, charger matching/creation, conformal charge
+  scores, full JSON persistence of profiles and active trail.
+- Native: charging-aware telemetry interval in `MonitorService`.
+- Screens & dialogs: `charger_dialogs.dart` (tier colours, gauge style, rename
+  dialog), dashboard charger card, tier-coloured `BatteryGauge` with adjustable
+  pulse.
+- 93 unit, controller and widget tests; emulator flow now also verifies a
+  seeded charger learn → match → live-watts → dashboard charger card sequence
+  (`CHARGE_OK`).
+
 ## 14.0.0 — BatteryBrain
 
 On-device learning engine that predicts remaining battery time from how this

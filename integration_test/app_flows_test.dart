@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:batterybot_pro/core/app_controller.dart';
 import 'package:batterybot_pro/core/models.dart';
 import 'package:batterybot_pro/core/platform.dart';
+import 'package:batterybot_pro/ui/battery_gauge.dart';
 import 'package:batterybot_pro/main.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -54,6 +55,65 @@ List<Map<String, dynamic>> seededTelemetry({required int endTs, int startLevel =
     level -= (r * 10 / 60.0).round();
   }
   out.add(row(ts, level, fg: apps.last, status: 2, plugged: 1));
+  return out;
+}
+
+/// Synthetic charging telemetry for the charger-profile flow: two complete
+/// fast-charger sessions (20% -> 100%, 5000 mA at 4400 mV = 22 W) that let the
+/// profile learn its taper, then an in-progress 30% -> 60% session ending one
+/// minute before the snapshot. Fast bands: 30 s/% up to 80%, 60 s/% at the top.
+List<Map<String, dynamic>> seededChargeTelemetry({required int endTs}) {
+  const bands = [30000.0, 30000.0, 32000.0, 35000.0, 60000.0];
+  final out = <Map<String, dynamic>>[];
+  int bandFor(int level) => (level ~/ 20).clamp(0, 4);
+  Map<String, dynamic> row(int ts, int level,
+          {int status = 2, int plugged = 1, String? fg, int? current = 5000, int voltage = 4400}) =>
+      {
+        'ts': ts,
+        'level': level,
+        'status': status,
+        'plugged': plugged,
+        'temp': 32.0,
+        'voltage': voltage,
+        'current': current,
+        'charge': null,
+        'screen': true,
+        'fg': fg,
+        'saver': false,
+        'brightness': 128,
+        'net': 'wifi',
+        'doze': false,
+        'boot': 4720,
+      };
+  int session(int startTs, int startLevel, int endLevel, {required bool close}) {
+    var ts = startTs;
+    var level = startLevel;
+    out.add(row(ts, level));
+    while (level < endLevel) {
+      final next = level + 5 > endLevel ? endLevel : level + 5;
+      var dt = 0.0;
+      for (var p = level; p < next; p++) {
+        dt += bands[bandFor(p)];
+      }
+      ts += dt.round();
+      level = next;
+      final full = close && level >= 100;
+      out.add(row(ts, level, status: full ? 5 : 2));
+    }
+    if (close) {
+      ts += 60000;
+      out.add(row(ts, level, status: 3, plugged: 0, fg: 'com.google.android.apps.maps', current: null));
+    }
+    return ts;
+  }
+
+  final s1End = session(endTs - 160 * 60000, 20, 100, close: true);
+  final s2End = session(s1End + 25 * 60000, 20, 100, close: true);
+  final activeStart = endTs - 940000; // 30% -> 60% takes 940 s on these bands
+  if (activeStart <= s2End) {
+    throw StateError('seeded charge sessions overlap');
+  }
+  session(activeStart, 30, 60, close: false);
   return out;
 }
 
@@ -405,9 +465,84 @@ void main() {
     await pumpFor(const Duration(milliseconds: 400));
     await shot('19_brain_data');
 
+    // ------------------------------------- charging: charger profile + time to full
+    await setBattery(level: 60, status: 2, plugged: 1, tempTenths: 330, voltageMv: 4300);
+    await pumpFor(const Duration(milliseconds: 900));
+    await controller.clearLearningData();
+    await pumpFor(const Duration(milliseconds: 400));
+    final chargeNow = controller.snapshot.timestampMs;
+    final seededCharge = seededChargeTelemetry(endTs: chargeNow - 60000);
+    final importedCharge = await native.invokeMethod('importLearningData', jsonEncode({
+      'replace': true,
+      'telemetry': seededCharge,
+    }));
+    await mark('E2E:IMPORT_CHARGE:$importedCharge');
+    await controller.refreshLearning();
+    await pumpFor(const Duration(milliseconds: 900));
+    await waitUntil(
+      () =>
+          controller.learnedForecast?.kind == 'charge' &&
+          (controller.learnedForecast?.ready ?? false) &&
+          (controller.learnedForecast?.charge?.matched ?? false),
+      'learned charging forecast',
+      seconds: 30,
+    );
+    final chargeInfo = controller.learnedForecast!.charge!;
+    final chargeSource = controller.predictionSource;
+    final chargeEta = controller.learnedForecast!.predMs;
+    await mark('E2E:CHARGE:source=$chargeSource tier=${chargeInfo.tier} '
+        'watts=${(chargeInfo.watts ?? 0).toStringAsFixed(1)} etaMin=${(chargeEta / 60000).toStringAsFixed(1)} '
+        'profile=${chargeInfo.profileName ?? ''}');
+    expect(chargeSource, 'learned');
+    expect(chargeInfo.tier, 'fast');
+    expect(chargeInfo.watts, closeTo(22.0, 1.5));
+    expect(chargeInfo.matched, isTrue);
+    expect(chargeInfo.profileName, contains('Fast charger'));
+    expect(chargeEta, inInclusiveRange(20 * 60000, 48 * 60000));
+    await mark('E2E:DUMP:braincharge');
+    await pumpFor(const Duration(milliseconds: 1600));
+
+    await scrollTop();
+    await pumpFor(const Duration(milliseconds: 500));
+    expect(tester.widget<Text>(find.byKey(const Key('brain_eta'))).data, contains('Full in'));
+    expect(tester.widget<Text>(find.byKey(const Key('brain_basis'))).data, contains('Fast charger'));
+    expect(tester.widget<Text>(find.byKey(const Key('brain_basis'))).data, contains('22 W'));
+    await shot('20_brain_charge_top');
+
+    await bounded(
+      tester.scrollUntilVisible(find.byKey(const Key('brain_charging_card')), 260,
+          scrollable: find.byType(Scrollable).first),
+      'scroll to brain charging',
+      seconds: 25,
+    );
+    await pumpFor(const Duration(milliseconds: 500));
+    expect(find.byKey(const Key('charge_live')), findsOneWidget);
+    expect(tester.widget<Text>(find.byKey(const Key('charge_live_watts'))).data, contains('22 W'));
+    expect(find.byKey(Key('charger_row_${chargeInfo.profileId}')), findsOneWidget);
+    await shot('21_brain_charge_live');
+
+    await tapKey('nav_now');
+    await pumpFor(const Duration(milliseconds: 900));
+    await scrollTop();
+    await pumpFor(const Duration(milliseconds: 400));
+    expect(tester.widget<BatteryGauge>(find.byType(BatteryGauge)).pulseMs, 2100);
+    await bounded(
+      tester.scrollUntilVisible(find.byKey(const Key('charger_card')), 260,
+          scrollable: find.byType(Scrollable).first),
+      'scroll to dashboard charger card',
+      seconds: 25,
+    );
+    await pumpFor(const Duration(milliseconds: 500));
+    expect(tester.widget<Text>(find.byKey(const Key('charger_name'))).data, contains('Fast charger'));
+    expect(tester.widget<Text>(find.byKey(const Key('charger_subtitle'))).data, contains('22 W into battery'));
+    expect(find.text('Fast'), findsOneWidget);
+    await shot('22_dashboard_charger');
+
     await mark('E2E:DONE');
     // ignore: avoid_print
     print('BBOT_E2E_OK alarms=${controller.alarms.length} logs=${controller.logs.length} '
-        'brain_windows=${controller.engine.onWindows} acc=${controller.engine.accN} usage=$usageOk');
+        'brain_windows=${controller.engine.onWindows} acc=${controller.engine.accN} usage=$usageOk '
+        'charger=${chargeInfo.profileName} tier=${chargeInfo.tier} '
+        'watts=${(chargeInfo.watts ?? 0).toStringAsFixed(1)} etaMin=${(chargeEta / 60000).toStringAsFixed(1)}');
   }, timeout: const Timeout(Duration(minutes: 14)));
 }

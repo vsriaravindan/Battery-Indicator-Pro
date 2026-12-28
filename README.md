@@ -75,8 +75,8 @@ Prebuilt release APKs (14.0.0, debug-signed, minSdk 26):
   median error, how often the range was right, scored count, a 14-day daily
   error chart, week-over-week trend and the latest forecast outcomes.
 - **Why this estimate**: an additive breakdown of the predicted drain rate (or
-  charge taper), plus a "put it down now" idle estimate whenever the screen is
-  on.
+  the live charge taper by band), plus a "put it down now" idle estimate
+  whenever the screen is on.
 - **The classic estimator stays as the fallback** until the brain has enough
   windows (about an hour of varied screen-on use and a few screen-off hours);
   your existing Estimate type setting still controls that fallback.
@@ -86,6 +86,39 @@ Prebuilt release APKs (14.0.0, debug-signed, minSdk 26):
   (raw telemetry, app usage, scored forecasts and the trained model) without
   touching settings, alarms or battery history. Everything is computed on the
   phone; nothing is uploaded.
+
+**Chargers & charging speed** (new in 14.1.0)
+
+- **Charger profiles**: each plug-in session is fingerprinted by plug type,
+  per-band charging pace and measured battery-side watts. Repeated chargers
+  become saved profiles (up to 12) with a learned taper and peak watts; new
+  chargers are recognised after a few percent of charge. Rename them from the
+  dashboard card, Brain → Charging, or the live block ("My 67W Realme").
+- **Live charger card** while charging: charger name, **watts into the battery**
+  (voltage × current, battery-side — wall power is higher), %/min, peak watts,
+  session gain and a speed tier pill — Standard (<10 W), Fast (10–30 W), Super
+  fast (30–60 W), Ultra fast (60 W+). The Name action sits right on the card.
+- **Speed-coloured charging animation**: the gauge gradient and pulse speed
+  follow the measured tier (blue → mint/lime → lime/amber → amber/coral), with
+  a faster pulse for faster chargers. It reflects measured power, not the
+  charger's marketing rating; on Realme/ColorOS the charger model and VOOC /
+  SuperVOOC handshake are not exposed to apps, so chargers are recognised by
+  their learned speed signature, not by a hardware ID.
+- **More accurate time-to-full**: the forecast blends three layers — your
+  learned plug-type curve, the matched charger profile's learned taper, and the
+  pace of the current session (scaled across the remaining bands, with observed
+  bands blended directly). If the phone is hot or a different charger is much
+  slower/faster than learned, the live layer stretches or tightens the ETA; an
+  unproven charger gets a wider adaptation range and its own new profile.
+- **Adaptive charging ranges** from scored completed-charge forecasts, plus
+  confidence bumps while a charger is still unproven.
+- **Brain → Charging** shows the live session block, saved chargers with
+  0–50 / 50–80 / 80–100% times and Rename/Name controls, and the plug-type
+  fallback curves. History labels sessions with the recognised charger.
+- The monitor samples every 30 s while charging even with the screen off, so a
+  charging session learns faster and the ETA stays fresh.
+- Note: charging watts are measured at the battery; a 67 W wall charger will
+  typically read lower into the battery and taper as the phone warms or fills.
 
 **History** — what happened over time
 
@@ -189,7 +222,7 @@ before distributing a release.
 
 ```bash
 flutter analyze
-flutter test test/                 # 83 unit, controller and widget tests
+flutter test test/                 # 93 unit, controller and widget tests
 flutter test integration_test/ -d <device>   # on-device end-to-end flow
 ```
 
@@ -197,8 +230,9 @@ The emulator end-to-end flow and its host-side watcher are documented in
 [docs/TESTING.md](docs/TESTING.md). In CI, `.github/workflows/android-e2e.yml`
 runs the unit/widget tests and, on an Android 14 emulator, the full flow plus
 native checks (service, notification, SQLite log, widget on the home screen,
-learning tables and engine state, live telemetry sample). Verified green on
-[fork run 52293717579](https://github.com/vsriaravindan/Battery-Indicator-Pro/actions/runs/52293717579).
+learning tables and engine state, live telemetry sample, and a learned charger
+profile with live watts). Verified green on fork run 52293717579 for 14.0.0 and
+the 14.1.0 run linked in the changelog / commit history.
 
 ### Regenerating artwork
 
@@ -222,7 +256,8 @@ lib/
     predictor.dart          Dart port of BatteryBot's time estimator
     insights.dart           charging sessions, summaries, status duration
     telemetry.dart          telemetry samples, usage sessions, forecast rows
-    learning_engine.dart    on-device RLS/conformal learning engine + scoring
+    learning_engine.dart    on-device RLS/conformal learning engine, charger
+                            profiles and charging time-to-full + scoring
     brain.dart              usage aggregation, accuracy history, charge summary
     format.dart             formatting, CSV, backup/restore
   ui/
@@ -233,6 +268,7 @@ lib/
     history_page.dart       chart, sessions, activity, CSV
     alarms_page.dart        presets and alarm list
     brain_page.dart         BatteryBrain tab: forecast, why, apps, accuracy, data
+    charger_dialogs.dart    charger tier colours, gauge style and rename dialog
     alarm_editor_page.dart  alarm editor with live preview
     settings_page.dart      grouped settings and notification preview
     help_page.dart          built-in guide

@@ -293,7 +293,10 @@ class _HistoryPageState extends State<HistoryPage> {
                         scrollDirection: Axis.horizontal,
                         itemCount: sessions.length,
                         separatorBuilder: (_, _) => const SizedBox(width: 10),
-                        itemBuilder: (context, i) => _SessionCard(session: sessions[i]),
+                        itemBuilder: (context, i) => _SessionCard(
+                          session: sessions[i],
+                          chargerName: c.engine.chargerNameForSession(sessions[i].startTsMs),
+                        ),
                       ),
                     ),
                   const SectionLabel('Activity'),
@@ -399,9 +402,10 @@ class _LegendDot extends StatelessWidget {
 }
 
 class _SessionCard extends StatelessWidget {
-  const _SessionCard({required this.session});
+  const _SessionCard({required this.session, this.chargerName});
 
   final ChargingSession session;
+  final String? chargerName;
 
   @override
   Widget build(BuildContext context) {
@@ -440,6 +444,15 @@ class _SessionCard extends StatelessWidget {
               '${formatDurationShort(session.durationMs)}  ·  ${speed == null ? '—' : '${speed.toStringAsFixed(speed >= 10 ? 0 : 1)}%/h'}',
               style: manrope(11.5, color: p.muted),
             ),
+            if (chargerName != null) ...[
+              const SizedBox(height: 1),
+              Text(
+                chargerName!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: manrope(11, weight: FontWeight.w700, color: p.accentInk),
+              ),
+            ],
           ],
         ),
       ),

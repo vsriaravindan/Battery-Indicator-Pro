@@ -42,6 +42,10 @@ const int kChargePriorN = 2;
 const int kForecastEveryMs = 15 * 60 * 1000;
 const int kMinResolveMs = 15 * 60 * 1000;
 const int kMaxOpenWindows = 45;
+const int kProfilePriorPoints = 2;
+const int kProfileCreatePoints = 6;
+const double kProfileMatchLogTol = 0.35;
+const int kMaxChargerProfiles = 12;
 const double kMinOnRate = 0.35;
 const double kMaxOnRate = 80.0;
 const double kMinOffRate = 0.12;
@@ -270,20 +274,240 @@ class OpenWindow {
 }
 
 class ChargeTrail {
-  ChargeTrail({required this.ts, required this.level, required this.plug, required this.boot});
+  ChargeTrail({
+    required this.ts,
+    required this.level,
+    required this.plug,
+    required this.boot,
+    int? startTs,
+    int? startLevel,
+  })  : startTs = startTs ?? ts,
+        startLevel = startLevel ?? level;
+
   int ts;
   int level;
   int plug;
   int boot;
+  int startTs;
+  int startLevel;
 
-  Map<String, dynamic> toJson() => {'ts': ts, 'level': level, 'plug': plug, 'boot': boot};
+  double powerEwma = 0;
+  double peakW = 0;
+  double powerSum = 0;
+  int powerSamples = 0;
 
-  factory ChargeTrail.fromJson(Map<String, dynamic> j) => ChargeTrail(
-        ts: (j['ts'] as num).toInt(),
-        level: (j['level'] as num).toInt(),
-        plug: (j['plug'] as num).toInt(),
-        boot: (j['boot'] as num?)?.toInt() ?? 0,
+  // Per-band observations of this session: sums of ms/% weighted by points.
+  final List<double> sessionSum = List<double>.filled(5, 0);
+  final List<int> sessionN = List<int>.filled(5, 0);
+
+  int profileId = 0;
+
+  int get observedPoints => sessionN.fold(0, (a, b) => a + b);
+  double get avgW => powerSamples > 0 ? powerSum / powerSamples : 0;
+
+  Map<String, dynamic> toJson() => {
+        'ts': ts,
+        'level': level,
+        'plug': plug,
+        'boot': boot,
+        'startTs': startTs,
+        'startLevel': startLevel,
+        'powerEwma': powerEwma,
+        'peakW': peakW,
+        'powerSum': powerSum,
+        'powerSamples': powerSamples,
+        'sessionSum': sessionSum,
+        'sessionN': sessionN,
+        'profileId': profileId,
+      };
+
+  factory ChargeTrail.fromJson(Map<String, dynamic> j) {
+    final t = ChargeTrail(
+      ts: (j['ts'] as num).toInt(),
+      level: (j['level'] as num).toInt(),
+      plug: (j['plug'] as num).toInt(),
+      boot: (j['boot'] as num?)?.toInt() ?? 0,
+      startTs: (j['startTs'] as num?)?.toInt(),
+      startLevel: (j['startLevel'] as num?)?.toInt(),
+    );
+    t.powerEwma = (j['powerEwma'] as num?)?.toDouble() ?? 0;
+    t.peakW = (j['peakW'] as num?)?.toDouble() ?? 0;
+    t.powerSum = (j['powerSum'] as num?)?.toDouble() ?? 0;
+    t.powerSamples = (j['powerSamples'] as num?)?.toInt() ?? 0;
+    final ss = j['sessionSum'] as List?;
+    final sn = j['sessionN'] as List?;
+    if (ss != null) {
+      for (var b = 0; b < 5 && b < ss.length; b++) {
+        final v = (ss[b] as num).toDouble();
+        if (v.isFinite && v >= 0) t.sessionSum[b] = v;
+      }
+    }
+    if (sn != null) {
+      for (var b = 0; b < 5 && b < sn.length; b++) {
+        t.sessionN[b] = math.max(0, (sn[b] as num).toInt());
+      }
+    }
+    t.profileId = (j['profileId'] as num?)?.toInt() ?? 0;
+    return t;
+  }
+}
+
+/// A charger recognised by its speed signature (plug type, per-band charging
+/// pace and measured battery-side watts). Users can give it a name.
+class ChargerProfile {
+  ChargerProfile({
+    required this.id,
+    required this.plug,
+    this.name,
+    List<double>? sumRates,
+    List<int>? n,
+    this.sessions = 0,
+    this.firstTs = 0,
+    this.lastTs = 0,
+    this.peakW = 0,
+    this.powerSum = 0,
+    this.powerN = 0,
+  })  : sumRates = sumRates ?? List<double>.filled(5, 0),
+        n = n ?? List<int>.filled(5, 0);
+
+  final int id;
+  final int plug; // raw android plugged value
+  String? name; // user-given, null = automatic
+  final List<double> sumRates; // sum of observed ms/% weighted by points, per band
+  final List<int> n; // observed points per band
+  int sessions;
+  int firstTs;
+  int lastTs;
+  double peakW; // highest measured battery-side watts
+  double powerSum;
+  int powerN;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'plug': plug,
+        'name': name,
+        'sumRates': sumRates,
+        'n': n,
+        'sessions': sessions,
+        'firstTs': firstTs,
+        'lastTs': lastTs,
+        'peakW': peakW,
+        'powerSum': powerSum,
+        'powerN': powerN,
+      };
+
+  factory ChargerProfile.fromJson(Map<String, dynamic> j) {
+    final p = ChargerProfile(
+      id: (j['id'] as num).toInt(),
+      plug: (j['plug'] as num?)?.toInt() ?? 0,
+      name: j['name']?.toString(),
+      sessions: (j['sessions'] as num?)?.toInt() ?? 0,
+      firstTs: (j['firstTs'] as num?)?.toInt() ?? 0,
+      lastTs: (j['lastTs'] as num?)?.toInt() ?? 0,
+      peakW: (j['peakW'] as num?)?.toDouble() ?? 0,
+      powerSum: (j['powerSum'] as num?)?.toDouble() ?? 0,
+      powerN: (j['powerN'] as num?)?.toInt() ?? 0,
+    );
+    final sr = j['sumRates'] as List?;
+    final nn = j['n'] as List?;
+    if (sr != null) {
+      for (var b = 0; b < 5 && b < sr.length; b++) {
+        final v = (sr[b] as num).toDouble();
+        if (v.isFinite && v >= 0) p.sumRates[b] = v;
+      }
+    }
+    if (nn != null) {
+      for (var b = 0; b < 5 && b < nn.length; b++) {
+        p.n[b] = math.max(0, (nn[b] as num).toInt());
+      }
+    }
+    return p;
+  }
+}
+
+/// One completed charging session, kept so History can name the charger.
+class ChargingSessionRecord {
+  const ChargingSessionRecord({
+    required this.startTs,
+    required this.endTs,
+    required this.plug,
+    required this.profileId,
+    required this.startLevel,
+    required this.endLevel,
+    required this.peakW,
+    required this.avgW,
+  });
+
+  final int startTs;
+  final int endTs;
+  final int plug;
+  final int profileId;
+  final int startLevel;
+  final int endLevel;
+  final double peakW;
+  final double avgW;
+
+  Map<String, dynamic> toJson() => {
+        'startTs': startTs,
+        'endTs': endTs,
+        'plug': plug,
+        'profileId': profileId,
+        'startLevel': startLevel,
+        'endLevel': endLevel,
+        'peakW': peakW,
+        'avgW': avgW,
+      };
+
+  factory ChargingSessionRecord.fromJson(Map<String, dynamic> j) => ChargingSessionRecord(
+        startTs: (j['startTs'] as num).toInt(),
+        endTs: (j['endTs'] as num?)?.toInt() ?? 0,
+        plug: (j['plug'] as num?)?.toInt() ?? 0,
+        profileId: (j['profileId'] as num?)?.toInt() ?? 0,
+        startLevel: (j['startLevel'] as num?)?.toInt() ?? 0,
+        endLevel: (j['endLevel'] as num?)?.toInt() ?? 0,
+        peakW: (j['peakW'] as num?)?.toDouble() ?? 0,
+        avgW: (j['avgW'] as num?)?.toDouble() ?? 0,
       );
+}
+
+/// Live charging-session facts carried on a charging forecast.
+class ChargeInfo {
+  const ChargeInfo({
+    required this.watts,
+    required this.peakWatts,
+    required this.pctPerMin,
+    required this.profileId,
+    required this.profileName,
+    required this.userNamed,
+    required this.matched,
+    required this.profileLearned,
+    required this.tier,
+    required this.sessionPoints,
+    required this.sessionGainPct,
+    required this.sessionMinutes,
+  });
+
+  /// Recent battery-side power (watts, EWMA) while charging.
+  final double? watts;
+  final double? peakWatts;
+
+  /// Observed gain per minute in the current session.
+  final double? pctPerMin;
+  final int? profileId;
+
+  /// User name or automatic label of the matched charger profile.
+  final String? profileName;
+  final bool userNamed;
+  final bool matched;
+
+  /// True when the matched profile already has learned observations.
+  final bool profileLearned;
+
+  /// standard | fast | super | ultra | unknown
+  final String tier;
+  final int sessionPoints;
+  final double? sessionGainPct;
+  final double? sessionMinutes;
 }
 
 class LastLog {
@@ -450,6 +674,7 @@ class LearningForecast {
     this.idleRate,
     this.charged = false,
     this.chargeSessions = 0,
+    this.charge,
   });
 
   /// 'discharge' or 'charge'.
@@ -476,6 +701,9 @@ class LearningForecast {
   final double? idleRate;
   final bool charged;
   final int chargeSessions;
+
+  /// Charger, power and live-session facts (charging forecasts only).
+  final ChargeInfo? charge;
 
   int get predictedAtMs => ts + predMs;
 }
@@ -543,6 +771,10 @@ class LearningEngine {
   final List<List<int>> chargeNs = [for (var i = 0; i < 4; i++) List<int>.filled(5, kChargePriorN)];
   int chargeSessionsStarted = 0;
   ChargeTrail? chargeTrail;
+  final List<ChargerProfile> profiles = [];
+  int nextProfileId = 1;
+  final List<double> chargeScores = [];
+  final List<ChargingSessionRecord> chargerSessions = [];
 
   final List<PendingForecast> pending = [];
   final Map<String, LastLog> lastLogged = {};
@@ -921,9 +1153,48 @@ class LearningEngine {
     if (snap.status == BbStatus.unknown) return null;
     final ls = lastSample;
     if (snap.charging && snap.pluggedIn) {
+      final ct = chargeTrail;
+      final t = (ct != null &&
+              plugCategory(ct.plug) == plugCategory(snap.plugged) &&
+              now - ct.ts <= 25 * 60 * 1000)
+          ? ct
+          : null;
+      final bands = effectiveChargeBands(snap.plugged, trail: t);
+      final ms = msForBands(bands, snap.percent.toDouble());
+      final p = t != null && t.profileId != 0 ? profileById(t.profileId) : null;
+      final profileHasData = p != null && _profilePoints(p) > 0;
       final learned = chargeLearnedPoints;
-      final ms = chargeMsToFull(snap.plugged, snap.percent.toDouble());
-      final ready = learned >= kMinChargePoints && snap.percent < 100;
+      final observed = t?.observedPoints ?? 0;
+      final ready = snap.percent < 100 &&
+          (learned >= kMinChargePoints || profileHasData || observed >= kProfileCreatePoints);
+      final q = _chargeUncertainty(t);
+      double? watts;
+      if (t != null && t.powerSamples > 0) {
+        watts = t.powerEwma > 0 ? t.powerEwma : t.avgW;
+      }
+      double? pctPerMin;
+      if (t != null) {
+        final elapsedMin = (t.ts - t.startTs) / 60000.0;
+        final gained = t.level - t.startLevel;
+        if (elapsedMin >= 0.5 && gained > 0) pctPerMin = gained / elapsedMin;
+      }
+      final profileWatts = p != null && p.powerN > 0 ? p.powerSum / p.powerN : null;
+      final info = ChargeInfo(
+        watts: watts,
+        peakWatts: t != null && t.powerSamples > 0
+            ? t.peakW
+            : (p != null && p.powerN > 0 ? p.peakW : null),
+        pctPerMin: pctPerMin,
+        profileId: p?.id,
+        profileName: p == null ? null : chargerDisplayName(p),
+        userNamed: p?.name != null && p!.name!.trim().isNotEmpty,
+        matched: p != null,
+        profileLearned: profileHasData,
+        tier: chargeTierForWatts(watts ?? profileWatts),
+        sessionPoints: observed,
+        sessionGainPct: t == null ? null : (t.level - t.startLevel).toDouble(),
+        sessionMinutes: t == null ? null : (t.ts - t.startTs) / 60000.0,
+      );
       return LearningForecast(
         kind: 'charge',
         ready: ready,
@@ -933,13 +1204,14 @@ class LearningEngine {
         screenOn: ls?.screenOn ?? true,
         fg: ls?.fg,
         predMs: ms,
-        loMs: (ms * (1 - 0.15)).round(),
-        hiMs: (ms * (1 + 0.15)).round(),
+        loMs: (ms * (1 - q)).round(),
+        hiMs: (ms * (1 + q)).round(),
         rate: 0,
-        q: 0.15,
+        q: q,
         windows: learned,
         windowsNeeded: kMinChargePoints,
         chargeSessions: chargeSessionsStarted,
+        charge: info,
       );
     }
     if (!(snap.status == BbStatus.discharging && snap.plugged == BbPlugged.unplugged)) return null;
@@ -968,8 +1240,146 @@ class LearningEngine {
 
   static int bandFor(int level) => (level ~/ 20).clamp(0, 4);
 
+  /// Speed tier from measured battery-side watts.
+  static String chargeTierForWatts(double? watts) {
+    if (watts == null || watts <= 0) return 'unknown';
+    if (watts < 10) return 'standard';
+    if (watts < 30) return 'fast';
+    if (watts < 60) return 'super';
+    return 'ultra';
+  }
+
+  ChargerProfile? profileById(int id) {
+    for (final p in profiles) {
+      if (p.id == id) return p;
+    }
+    return null;
+  }
+
+  double _profilePoints(ChargerProfile p) {
+    var n = 0;
+    for (final v in p.n) {
+      n += v;
+    }
+    return n.toDouble();
+  }
+
+  String autoChargerName(ChargerProfile p) {
+    // A profile created during the current session has no finalised power
+    // stats yet; show the live session's peak so the label is meaningful.
+    final live = chargeTrail != null && chargeTrail!.profileId == p.id && p.id != 0 ? chargeTrail : null;
+    final watts = p.powerN > 0
+        ? p.peakW
+        : (live != null && live.powerSamples > 0 ? live.peakW : 0.0);
+    final tier = chargeTierForWatts(watts);
+    final base = switch (tier) {
+      'standard' => 'Standard charger',
+      'fast' => 'Fast charger',
+      'super' => 'Super-fast charger',
+      'ultra' => 'Ultra-fast charger',
+      _ => p.plug == BbPlugged.usb
+          ? 'USB charger'
+          : (p.plug == BbPlugged.wireless ? 'Wireless charger' : 'Cable charger'),
+    };
+    if (watts > 0) return '$base · ~${watts.round()} W';
+    return base;
+  }
+
+  String chargerDisplayName(ChargerProfile p) {
+    final n = p.name?.trim();
+    return (n != null && n.isNotEmpty) ? n : autoChargerName(p);
+  }
+
+  /// Hierarchical band rate for a charger profile: plug-type model blended
+  /// with the profile's own observations (prior weight [kProfilePriorPoints]).
+  double profileBandRate(ChargerProfile p, int b) {
+    final base = chargeRates[plugCategory(p.plug)][b];
+    final n = p.n[b];
+    if (n <= 0) return base;
+    final obsAvg = p.sumRates[b] / n;
+    return (base * kProfilePriorPoints + obsAvg * n) / (kProfilePriorPoints + n);
+  }
+
+  List<double> profileBands(ChargerProfile p) => [for (var b = 0; b < 5; b++) profileBandRate(p, b)];
+
+  /// Sum of band rates for the percentage points from [level] to 100.
+  int msForBands(List<double> bands, double level) {
+    if (level >= 100) return 0;
+    var ms = 0.0;
+    for (var p = level.floor(); p < 100; p++) {
+      ms += bands[bandFor(p)];
+    }
+    return math.max(0, ms.round());
+  }
+
+  /// Effective milliseconds per percentage point for each of the five level
+  /// bands on [plug]. Three layers, each shrinking toward the one below:
+  ///   plug-type model → matched charger profile → pace of this session.
+  /// The live layer scales the whole taper curve to what the current session
+  /// is delivering (temperature, screen state) and blends observed bands.
+  List<double> effectiveChargeBands(int plug, {ChargeTrail? trail, bool useTrail = true}) {
+    final cat = plugCategory(plug);
+    final base = [for (var b = 0; b < 5; b++) chargeRates[cat][b]];
+    final t = useTrail ? (trail ?? chargeTrail) : null;
+    if (t == null || plugCategory(t.plug) != cat) return base;
+    final p = t.profileId != 0 ? profileById(t.profileId) : null;
+    final curve = p != null ? profileBands(p) : base;
+    if (t.observedPoints <= 0) return curve;
+    var obsSum = 0.0;
+    var predSum = 0.0;
+    for (var b = 0; b < 5; b++) {
+      final n = t.sessionN[b];
+      if (n > 0) {
+        obsSum += t.sessionSum[b];
+        predSum += curve[b] * n;
+      }
+    }
+    if (predSum <= 0) return curve;
+    final rawFactor = obsSum / predSum;
+    final w = t.observedPoints / (t.observedPoints + 4.0);
+    // A charger with completed sessions is trusted to stay within normal
+    // temperature/cable variation; an unknown or brand-new charger may be
+    // far slower or faster than the fallback curve, so allow a wider range.
+    final reliable = p != null && p.sessions > 0;
+    final factor = _clamp(1.0 + (rawFactor - 1.0) * w, reliable ? 0.55 : 0.35, reliable ? 1.8 : 3.5);
+    final out = List<double>.filled(5, 0.0);
+    for (var b = 0; b < 5; b++) {
+      final scaled = curve[b] * factor;
+      final n = t.sessionN[b];
+      if (n > 0) {
+        final obsAvg = t.sessionSum[b] / n;
+        final wb = n / (n + 2.0);
+        out[b] = _clamp(scaled * (1 - wb) + obsAvg * wb, 5000.0, 600000.0);
+      } else {
+        out[b] = _clamp(scaled, 5000.0, 600000.0);
+      }
+    }
+    return out;
+  }
+
+  /// Renames a charger profile. A blank name returns to the automatic label.
+  bool renameCharger(int id, String name) {
+    final p = profileById(id);
+    if (p == null) return false;
+    final t = name.trim();
+    p.name = t.isEmpty ? null : (t.length > 40 ? t.substring(0, 40) : t);
+    return true;
+  }
+
+  /// Display name of the charger used by a History session, if recognised.
+  String? chargerNameForSession(int startTsMs) {
+    for (final s in chargerSessions.reversed) {
+      if ((s.startTs - startTsMs).abs() <= 120000) {
+        if (s.profileId == 0) return null;
+        final p = profileById(s.profileId);
+        if (p != null) return chargerDisplayName(p);
+      }
+    }
+    return null;
+  }
+
   /// Learned (and prior-blended) milliseconds needed to reach 100% from
-  /// [level] on the given plug type.
+  /// [level] on the given plug type, using only the plug-level model.
   int chargeMsToFull(int plug, double level) {
     if (level >= 100) return 0;
     final cat = plugCategory(plug);
@@ -979,6 +1389,8 @@ class LearningEngine {
     }
     return math.max(0, ms.round());
   }
+
+  int profileMsToFull(ChargerProfile p, double level) => msForBands(profileBands(p), level);
 
   void _learnChargeSegment(int plug, int fromLevel, int toLevel, double dtMs) {
     final cat = plugCategory(plug);
@@ -1000,6 +1412,149 @@ class LearningEngine {
     }
   }
 
+  double? _sampleWatts(TelemetrySample s) {
+    final c = s.currentMa;
+    if (c == null || s.voltageMv <= 0) return null;
+    final ma = c.abs();
+    if (ma <= 0 || ma > 30000) return null;
+    final w = (s.voltageMv / 1000.0) * (ma / 1000.0);
+    if (!w.isFinite || w < 0.2 || w > 300.0) return null;
+    return w;
+  }
+
+  void _recordChargePower(ChargeTrail t, TelemetrySample s) {
+    final w = _sampleWatts(s);
+    if (w == null) return;
+    t.powerSamples++;
+    t.powerSum += w;
+    if (w > t.peakW) t.peakW = w;
+    t.powerEwma = t.powerEwma <= 0 ? w : t.powerEwma + 0.35 * (w - t.powerEwma);
+  }
+
+  void _learnSessionSegment(ChargeTrail t, int fromLevel, int toLevel, double dtMs) {
+    final d = toLevel - fromLevel;
+    if (d <= 0) return;
+    final obs = dtMs / d;
+    if (!obs.isFinite || obs <= 0 || obs > 3600 * 1000) return;
+    final perBand = List<int>.filled(5, 0);
+    for (var p = fromLevel + 1; p <= toLevel; p++) {
+      perBand[bandFor(p)]++;
+    }
+    for (var b = 0; b < 5; b++) {
+      final pts = perBand[b];
+      if (pts == 0) continue;
+      t.sessionSum[b] += obs * pts;
+      t.sessionN[b] += pts;
+    }
+  }
+
+  double? _matchDistance(ChargerProfile p, ChargeTrail t) {
+    var weighted = 0.0;
+    var wsum = 0.0;
+    for (var b = 0; b < 5; b++) {
+      final n = t.sessionN[b];
+      if (n <= 0) continue;
+      final obs = t.sessionSum[b] / n;
+      final pred = profileBandRate(p, b);
+      if (obs <= 0 || pred <= 0) continue;
+      weighted += (math.log(obs / pred)).abs() * n;
+      wsum += n;
+    }
+    if (wsum <= 0) return null;
+    var dist = weighted / wsum;
+    if (t.powerSamples > 0 && p.powerN > 0) {
+      final ow = t.avgW;
+      final pw = p.powerSum / p.powerN;
+      if (ow > 0 && pw > 0) dist = 0.7 * dist + 0.3 * (math.log(ow / pw)).abs();
+    }
+    return dist;
+  }
+
+  void _resolveChargerMatch(ChargeTrail t, TelemetrySample s) {
+    if (t.profileId != 0) return;
+    final obsPts = t.observedPoints;
+    if (obsPts < 2 && t.powerSamples < 2) return;
+    ChargerProfile? best;
+    var bestD = double.infinity;
+    for (final p in profiles) {
+      if (plugCategory(p.plug) != plugCategory(t.plug)) continue;
+      if (_profilePoints(p) < 4) continue;
+      final d = _matchDistance(p, t);
+      if (d != null && d < bestD) {
+        bestD = d;
+        best = p;
+      }
+    }
+    if (best != null) {
+      if (bestD <= kProfileMatchLogTol || (obsPts >= kProfileCreatePoints && bestD <= 0.5)) {
+        t.profileId = best.id;
+        return;
+      }
+    }
+    if (obsPts >= kProfileCreatePoints) {
+      _createProfileFor(t);
+    }
+  }
+
+  void _createProfileFor(ChargeTrail t) {
+    if (profiles.length >= kMaxChargerProfiles) {
+      ChargerProfile? weakest;
+      var weakestScore = 1 << 30;
+      for (final p in profiles) {
+        if (p.id == t.profileId) continue;
+        final score = p.sessions * 1000 + _profilePoints(p).round();
+        if (score < weakestScore) {
+          weakestScore = score;
+          weakest = p;
+        }
+      }
+      if (weakest != null) profiles.remove(weakest);
+    }
+    final np = ChargerProfile(
+      id: nextProfileId++,
+      plug: t.plug,
+      firstTs: t.startTs,
+      lastTs: t.ts,
+    );
+    profiles.add(np);
+    t.profileId = np.id;
+  }
+
+  void _finalizeChargeSession(ChargeTrail t) {
+    if (t.observedPoints <= 0) return;
+    final p = t.profileId != 0 ? profileById(t.profileId) : null;
+    if (p != null) {
+      for (var b = 0; b < 5; b++) {
+        final n = t.sessionN[b];
+        if (n > 0) {
+          p.sumRates[b] += t.sessionSum[b];
+          p.n[b] = math.min(p.n[b] + n, 240);
+        }
+      }
+      p.sessions++;
+      p.firstTs = p.firstTs == 0 ? t.startTs : math.min(p.firstTs, t.startTs);
+      p.lastTs = math.max(p.lastTs, t.ts);
+      if (t.powerSamples > 0) {
+        p.peakW = math.max(p.peakW, t.peakW);
+        p.powerSum += t.powerSum;
+        p.powerN += t.powerSamples;
+      }
+    }
+    chargerSessions.add(ChargingSessionRecord(
+      startTs: t.startTs,
+      endTs: t.ts,
+      plug: t.plug,
+      profileId: t.profileId,
+      startLevel: t.startLevel,
+      endLevel: t.level,
+      peakW: t.peakW,
+      avgW: t.avgW,
+    ));
+    if (chargerSessions.length > 80) {
+      chargerSessions.removeRange(0, chargerSessions.length - 80);
+    }
+  }
+
   void _handleCharge(TelemetrySample s) {
     if (s.charging && s.pluggedIn) {
       final t = chargeTrail;
@@ -1010,26 +1565,59 @@ class LearningEngine {
           s.ts - t.ts <= 20 * 60 * 1000 &&
           s.level >= t.level) {
         if (s.level > t.level) {
-          _learnChargeSegment(s.plugged, t.level, s.level, (s.ts - t.ts).toDouble());
+          final dt = (s.ts - t.ts).toDouble();
+          _learnChargeSegment(s.plugged, t.level, s.level, dt);
+          _learnSessionSegment(t, t.level, s.level, dt);
         }
+        _recordChargePower(t, s);
         t.ts = s.ts;
         t.level = s.level;
+        _resolveChargerMatch(t, s);
       } else {
-        chargeTrail = ChargeTrail(ts: s.ts, level: s.level, plug: s.plugged, boot: s.boot);
+        if (t != null) _finalizeChargeSession(t);
+        final nt = ChargeTrail(
+          ts: s.ts,
+          level: s.level,
+          plug: s.plugged,
+          boot: s.boot,
+          startTs: s.ts,
+          startLevel: s.level,
+        );
+        chargeTrail = nt;
         chargeSessionsStarted++;
+        _recordChargePower(nt, s);
+        _resolveChargerMatch(nt, s);
       }
-      if (s.level >= 100) {
-        // Nothing more to learn until unplugged; trail stays for resolution.
-      } else {
+      if (s.level < 100) {
         _maybeLogChargeForecast(s);
       }
     } else {
+      final t = chargeTrail;
+      if (t != null) _finalizeChargeSession(t);
       chargeTrail = null;
     }
   }
 
+  double _chargeUncertainty(ChargeTrail? t) {
+    final q = _quantile(chargeScores, 0.2);
+    final p = t != null && t.profileId != 0 ? profileById(t.profileId) : null;
+    double bump;
+    if (t == null) {
+      bump = 0.22;
+    } else if (p != null && p.sessions > 0) {
+      bump = 0.10;
+    } else {
+      bump = 0.2;
+    }
+    if (t != null && t.observedPoints >= 6) bump = math.min(bump, 0.14);
+    return _clamp(math.max(math.max(q, bump), 0.08), 0.08, 0.6);
+  }
+
   void _maybeLogChargeForecast(TelemetrySample s) {
-    if (chargeLearnedPoints < kMinChargePoints) return;
+    final t = chargeTrail;
+    final enough = chargeLearnedPoints >= kMinChargePoints ||
+        (t != null && t.observedPoints >= kProfileCreatePoints);
+    if (!enough) return;
     final last = lastLogged['charge'];
     final due = last == null ||
         last.plug != s.plugged ||
@@ -1038,7 +1626,9 @@ class LearningEngine {
         (s.level - last.level) >= 10 ||
         (last.level - s.level) >= 3;
     if (!due) return;
-    final ms = chargeMsToFull(s.plugged, s.level.toDouble());
+    final bands = effectiveChargeBands(s.plugged, trail: t);
+    final ms = msForBands(bands, s.level.toDouble());
+    final q = _chargeUncertainty(t);
     lastLogged['charge'] = LastLog(ts: s.ts, level: s.level, plug: s.plugged);
     _addPending(PendingForecast(
       kind: 'charge',
@@ -1047,8 +1637,8 @@ class LearningEngine {
       fg: null,
       screenOn: s.screenOn,
       predMs: ms,
-      loMs: (ms * 0.85).round(),
-      hiMs: (ms * 1.15).round(),
+      loMs: (ms * (1 - q)).round(),
+      hiMs: (ms * (1 + q)).round(),
       rate: 0,
       plug: s.plugged,
     ));
@@ -1332,6 +1922,8 @@ class LearningEngine {
     chargeAccN++;
     chargeAccSumAbs += err.abs();
     if (covered) chargeAccCovered++;
+    chargeScores.add(_clamp(err.abs() / actualMs, 0.0, 3.0));
+    if (chargeScores.length > 100) chargeScores.removeAt(0);
     _resOutbox.add(ResolutionUpdate(
       forecast: f,
       resolvedTs: s.ts,
@@ -1413,6 +2005,10 @@ class LearningEngine {
         'chargeNs': chargeNs,
         'chargeSessionsStarted': chargeSessionsStarted,
         'chargeTrail': chargeTrail?.toJson(),
+        'profiles': profiles.map((e) => e.toJson()).toList(),
+        'nextProfileId': nextProfileId,
+        'chargeScores': chargeScores,
+        'chargerSessions': chargerSessions.map((e) => e.toJson()).toList(),
         'pending': pending.map((e) => e.toJson()).toList(),
         'lastLogged': lastLogged.map((k, v) => MapEntry(k, v.toJson())),
         'acc': {
@@ -1496,6 +2092,21 @@ class LearningEngine {
       e.chargeSessionsStarted = (j['chargeSessionsStarted'] as num?)?.toInt() ?? 0;
       if (j['chargeTrail'] is Map) {
         e.chargeTrail = ChargeTrail.fromJson(Map<String, dynamic>.from(j['chargeTrail'] as Map));
+      }
+      for (final pr in (j['profiles'] as List?) ?? const []) {
+        try {
+          e.profiles.add(ChargerProfile.fromJson(Map<String, dynamic>.from(pr as Map)));
+        } catch (_) {}
+      }
+      e.nextProfileId = (j['nextProfileId'] as num?)?.toInt() ??
+          (e.profiles.isEmpty ? 1 : e.profiles.map((p) => p.id).reduce(math.max) + 1);
+      for (final v in (j['chargeScores'] as List?) ?? const []) {
+        e.chargeScores.add((v as num).toDouble());
+      }
+      for (final cs in (j['chargerSessions'] as List?) ?? const []) {
+        try {
+          e.chargerSessions.add(ChargingSessionRecord.fromJson(Map<String, dynamic>.from(cs as Map)));
+        } catch (_) {}
       }
       for (final p in (j['pending'] as List?) ?? const []) {
         try {

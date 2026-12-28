@@ -317,6 +317,343 @@ void main() {
     });
   });
 
+  group('charger profiles and time-to-full', () {
+    // Milliseconds per percentage point for each of the five level bands.
+    const fastBands = [30000.0, 30000.0, 32000.0, 35000.0, 60000.0];
+    const slowBands = [150000.0, 150000.0, 150000.0, 160000.0, 170000.0];
+
+    List<TelemetrySample> chargeSession({
+      required List<double> bands,
+      required int startTs,
+      required int startId,
+      int startLevel = 20,
+      int endLevel = 100,
+      int step = 5,
+      int? currentMa = 4000,
+      int voltageMv = 4000,
+      bool fullEnd = true,
+      bool unplug = true,
+    }) {
+      final out = <TelemetrySample>[];
+      var ts = startTs;
+      var id = startId;
+      var level = startLevel;
+      out.add(sample(
+        id: id++,
+        ts: ts,
+        level: level,
+        status: BbStatus.charging,
+        plugged: BbPlugged.ac,
+        currentMa: currentMa,
+        voltageMv: voltageMv,
+      ));
+      while (level < endLevel) {
+        final next = math.min(endLevel, level + step);
+        var dt = 0.0;
+        for (var p = level; p < next; p++) {
+          dt += bands[LearningEngine.bandFor(p)];
+        }
+        ts += dt.round();
+        level = next;
+        final end = fullEnd && level >= 100;
+        out.add(sample(
+          id: id++,
+          ts: ts,
+          level: level,
+          status: end ? BbStatus.full : BbStatus.charging,
+          plugged: BbPlugged.ac,
+          currentMa: currentMa,
+          voltageMv: voltageMv,
+        ));
+      }
+      if (unplug) {
+        out.add(sample(id: id++, ts: ts + 60000, level: level, currentMa: currentMa, voltageMv: voltageMv));
+      }
+      return out;
+    }
+
+    int sumBands(List<double> bands, int from, int to) {
+      var ms = 0.0;
+      for (var p = from; p < to; p++) {
+        ms += bands[LearningEngine.bandFor(p)];
+      }
+      return ms.round();
+    }
+
+    test('fast and slow chargers become separate profiles with distinct ETAs', () {
+      final engine = LearningEngine();
+      var ts = kBaseTs;
+      var id = 1;
+
+      final fast1 = chargeSession(bands: fastBands, startTs: ts, startId: id);
+      engine.processSamples(fast1);
+      id += fast1.length;
+      expect(engine.profiles, hasLength(1));
+      final fastProfile = engine.profiles.first;
+      expect(fastProfile.n.fold<int>(0, (a, b) => a + b), greaterThan(30));
+      ts = fast1.last.ts + 3600000;
+
+      final slow1 = chargeSession(bands: slowBands, startTs: ts, startId: id);
+      engine.processSamples(slow1);
+      id += slow1.length;
+      expect(engine.profiles, hasLength(2));
+      final slowProfile = engine.profiles.last;
+      expect(slowProfile.id, isNot(fastProfile.id));
+      expect(slowProfile.sessions, 1);
+      expect(fastProfile.sessions, 1);
+      ts = slow1.last.ts + 3600000;
+
+      // Second full session on the fast charger must match the fast profile.
+      final fast2 = chargeSession(bands: fastBands, startTs: ts, startId: id);
+      engine.processSamples(fast2);
+      id += fast2.length;
+      expect(engine.profiles, hasLength(2));
+      expect(fastProfile.sessions, 2);
+      expect(slowProfile.sessions, 1);
+      ts = fast2.last.ts + 3600000;
+
+      // Third session: observe 50% -> 62% on the fast charger, then forecast.
+      final partial = chargeSession(
+        bands: fastBands,
+        startTs: ts,
+        startId: id,
+        startLevel: 50,
+        endLevel: 62.0.toInt(),
+        step: 4,
+        fullEnd: false,
+        unplug: false,
+      );
+      engine.processSamples(partial);
+      final last = partial.last;
+      final snapNow = snap(percent: 62, status: BbStatus.charging, plugged: BbPlugged.ac, ts: last.ts + 1000);
+      final f = engine.forecastForSnapshot(snapNow)!;
+      expect(f.kind, 'charge');
+      expect(f.ready, isTrue);
+      final info = f.charge!;
+      expect(info.matched, isTrue);
+      expect(info.profileId, fastProfile.id);
+      expect(info.profileLearned, isTrue);
+      expect(info.watts, closeTo(16.0, 0.5));
+      expect(info.tier, 'fast');
+      expect(info.pctPerMin, isNotNull);
+      expect(info.sessionGainPct, 12);
+      // 62% -> 100% on the fast curve: 18 pts band 3 and 20 pts band 4.
+      final expected = sumBands(fastBands, 62, 100);
+      expect(f.predMs, closeTo(expected, expected * 0.16));
+      expect(f.loMs, lessThan(f.predMs));
+      expect(f.hiMs, greaterThan(f.predMs));
+      // The range must bracket the estimate and stay within the conformal cap.
+      expect(f.q, inInclusiveRange(0.08, 0.6));
+      expect(f.hiMs / f.predMs, lessThan(1 / (1 - 0.6)));
+
+      // A slow-charger session is matched to the slow profile and predicts a
+      // much longer remaining time from the same level.
+      final slow2 = chargeSession(
+        bands: slowBands,
+        startTs: ts + 3600000,
+        startId: id,
+        startLevel: 50,
+        endLevel: 56,
+        step: 3,
+        fullEnd: false,
+        unplug: false,
+      );
+      engine.processSamples(slow2);
+      final slowLast = slow2.last;
+      final fs = engine.forecastForSnapshot(
+        snap(percent: 56, status: BbStatus.charging, plugged: BbPlugged.ac, ts: slowLast.ts + 1000),
+      )!;
+      expect(fs.charge!.profileId, slowProfile.id);
+      final slowExpected = sumBands(slowBands, 56, 100);
+      expect(fs.predMs, closeTo(slowExpected, slowExpected * 0.2));
+      expect(fs.predMs, greaterThan(f.predMs * 2));
+
+      // Unplugging closes the session and keeps it for History naming.
+      engine.processSamples([sample(id: id++, ts: slowLast.ts + 60000, level: 56)]);
+      expect(engine.chargerNameForSession(slow2.first.ts), engine.chargerDisplayName(slowProfile));
+    });
+
+    test('live session adapts when the phone charges slower than learned', () {
+      final engine = LearningEngine();
+      var ts = kBaseTs;
+      var id = 1;
+      for (var i = 0; i < 2; i++) {
+        final s = chargeSession(bands: fastBands, startTs: ts, startId: id);
+        engine.processSamples(s);
+        id += s.length;
+        ts = s.last.ts + 3600000;
+      }
+      // Profile-only forecast from 55% before the session starts.
+      final before = engine.forecastForSnapshot(
+        snap(percent: 55, status: BbStatus.charging, plugged: BbPlugged.ac, ts: ts),
+      )!;
+      expect(before.ready, isTrue);
+      expect(before.charge!.matched, isFalse, reason: 'no session is active yet');
+
+      // Now a session where each point takes 90 s (hot phone / slow cable).
+      const hotBands = [90000.0, 90000.0, 90000.0, 90000.0, 90000.0];
+      final hot = chargeSession(
+        bands: hotBands,
+        startTs: ts + 60000,
+        startId: id,
+        startLevel: 40,
+        endLevel: 57,
+        step: 4,
+        fullEnd: false,
+        unplug: false,
+      );
+      engine.processSamples(hot);
+      final last = hot.last;
+      final adapted = engine.forecastForSnapshot(
+        snap(percent: 57, status: BbStatus.charging, plugged: BbPlugged.ac, ts: last.ts + 1000),
+      )!;
+      // The much slower session is treated as a new/unproven charger, and the
+      // live pace still stretches the ETA well beyond the learned fast curve.
+      expect(adapted.charge!.matched, isTrue);
+      expect(adapted.charge!.profileId, isNotNull);
+      final profileOnly = engine.msForBands(engine.profileBands(engine.profiles.first), 57);
+      expect(adapted.predMs, greaterThan(profileOnly * 1.3));
+      expect(adapted.q, inInclusiveRange(0.08, 0.6));
+      expect(adapted.loMs, lessThan(adapted.predMs));
+      expect(adapted.hiMs, greaterThan(adapted.predMs));
+    });
+
+    test('battery-side watts drive the speed tier', () {
+      expect(LearningEngine.chargeTierForWatts(null), 'unknown');
+      expect(LearningEngine.chargeTierForWatts(5), 'standard');
+      expect(LearningEngine.chargeTierForWatts(16), 'fast');
+      expect(LearningEngine.chargeTierForWatts(48), 'super');
+      expect(LearningEngine.chargeTierForWatts(75), 'ultra');
+
+      // 5 A at 4.4 V = 22 W -> fast; 15 A at 4.4 V = 66 W -> ultra.
+      final engine = LearningEngine();
+      final fast = chargeSession(
+        bands: fastBands,
+        startTs: kBaseTs,
+        startId: 1,
+        startLevel: 30,
+        endLevel: 42,
+        step: 6,
+        currentMa: 5000,
+        voltageMv: 4400,
+        fullEnd: false,
+        unplug: false,
+      );
+      engine.processSamples(fast);
+      final f1 = engine.forecastForSnapshot(
+        snap(percent: 42, status: BbStatus.charging, plugged: BbPlugged.ac, ts: fast.last.ts + 1000),
+      )!;
+      expect(f1.charge!.watts, closeTo(22.0, 0.5));
+      expect(f1.charge!.tier, 'fast');
+
+      final ultra = chargeSession(
+        bands: fastBands,
+        startTs: fast.last.ts + 3600000,
+        startId: 1000,
+        startLevel: 30,
+        endLevel: 42,
+        step: 6,
+        currentMa: 15000,
+        voltageMv: 4400,
+        fullEnd: false,
+        unplug: false,
+      );
+      engine.processSamples(ultra);
+      final f2 = engine.forecastForSnapshot(
+        snap(percent: 42, status: BbStatus.charging, plugged: BbPlugged.ac, ts: ultra.last.ts + 1000),
+      )!;
+      expect(f2.charge!.watts, closeTo(66.0, 1.0));
+      expect(f2.charge!.tier, 'ultra');
+    });
+
+    test('rename, auto naming and full state round-trip keep charger profiles', () {
+      final engine = LearningEngine();
+      var ts = kBaseTs;
+      var id = 1;
+      final fast = chargeSession(bands: fastBands, startTs: ts, startId: id, currentMa: 5000, voltageMv: 4400);
+      engine.processSamples(fast);
+      id += fast.length;
+      ts = fast.last.ts + 3600000;
+      final slow = chargeSession(bands: slowBands, startTs: ts, startId: id, currentMa: 500, voltageMv: 4000);
+      engine.processSamples(slow);
+      id += slow.length;
+      ts = slow.last.ts + 3600000;
+
+      final fastP = engine.profiles.first;
+      final slowP = engine.profiles.last;
+      expect(engine.chargerDisplayName(fastP), contains('Fast charger'));
+      expect(engine.chargerDisplayName(fastP), contains('22 W'));
+      expect(engine.chargerDisplayName(slowP), contains('Standard charger'));
+      // Low-wattage slow charger: 0.5 A * 4.0 V = 2 W.
+      expect(slowP.powerN, greaterThan(0));
+      expect(slowP.peakW, closeTo(2.0, 0.2));
+
+      expect(engine.renameCharger(fastP.id, '  My 67W Realme  '), isTrue);
+      expect(engine.chargerDisplayName(engine.profileById(fastP.id)!), 'My 67W Realme');
+      expect(engine.renameCharger(999, 'nope'), isFalse);
+
+      // Start a partial session, then save and restore mid-session.
+      final partial = chargeSession(
+        bands: fastBands,
+        startTs: ts,
+        startId: id,
+        startLevel: 55,
+        endLevel: 63,
+        step: 4,
+        currentMa: 5000,
+        voltageMv: 4400,
+        fullEnd: false,
+        unplug: false,
+      );
+      engine.processSamples(partial);
+      final snapshotBefore = engine.forecastForSnapshot(
+        snap(percent: 63, status: BbStatus.charging, plugged: BbPlugged.ac, ts: partial.last.ts + 1000),
+      )!;
+      final restored = LearningEngine.fromJsonString(engine.toJsonString());
+      expect(restored.profiles, hasLength(2));
+      expect(restored.chargerDisplayName(restored.profiles.first), 'My 67W Realme');
+      expect(restored.profiles.first.sessions, 1);
+      expect(restored.profiles.first.n, engine.profiles.first.n);
+      expect(restored.chargeTrail, isNotNull);
+      expect(restored.chargeTrail!.profileId, fastP.id);
+      expect(restored.chargeTrail!.observedPoints, engine.chargeTrail!.observedPoints);
+      expect(restored.chargerNameForSession(fast.first.ts), 'My 67W Realme');
+      final snapshotAfter = restored.forecastForSnapshot(
+        snap(percent: 63, status: BbStatus.charging, plugged: BbPlugged.ac, ts: partial.last.ts + 1000),
+      )!;
+      expect(snapshotAfter.predMs, snapshotBefore.predMs);
+      expect(snapshotAfter.q, closeTo(snapshotBefore.q, 1e-9));
+      expect(snapshotAfter.charge!.profileName, 'My 67W Realme');
+
+      // Blank name returns to the automatic label.
+      expect(restored.renameCharger(fastP.id, '   '), isTrue);
+      expect(restored.chargerDisplayName(restored.profileById(fastP.id)!), contains('Fast charger'));
+    });
+
+    test('charging profile improves forecast accuracy over the plug-only curve', () {
+      // Two chargers of very different speed on the same AC plug. The
+      // plug-only model averages them; profiles keep the fast curve separate.
+      final engine = LearningEngine();
+      var ts = kBaseTs;
+      var id = 1;
+      for (var i = 0; i < 2; i++) {
+        final f = chargeSession(bands: fastBands, startTs: ts, startId: id);
+        engine.processSamples(f);
+        id += f.length;
+        ts = f.last.ts + 1800000;
+        final s = chargeSession(bands: slowBands, startTs: ts, startId: id);
+        engine.processSamples(s);
+        id += s.length;
+        ts = s.last.ts + 1800000;
+      }
+      final slowProfile = engine.profiles.last;
+      final plugOnlyErr = (engine.chargeMsToFull(BbPlugged.ac, 50) - sumBands(slowBands, 50, 100)).abs();
+      final profileErr = (engine.profileMsToFull(slowProfile, 50) - sumBands(slowBands, 50, 100)).abs();
+      expect(profileErr, lessThan(plugOnlyErr / 2.5));
+      expect(profileErr, lessThan(sumBands(slowBands, 50, 100) * 0.12));
+    });
+  });
+
   group('forecast scoring', () {
     test('logs forecasts once ready, scores them, and tracks accuracy', () {
       const heavy = 'com.example.heavy';

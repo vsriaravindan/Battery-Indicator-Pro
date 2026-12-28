@@ -7,6 +7,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'package:batterybot_pro/ui/battery_gauge.dart';
+import 'package:batterybot_pro/ui/charger_dialogs.dart';
+import 'package:batterybot_pro/ui/theme.dart';
 import 'sim_support.dart';
 
 const heavy = 'com.example.heavy';
@@ -199,6 +202,129 @@ void main() {
     await settle(tester, ms: 700);
     expect(find.text('Battery brain'), findsOneWidget);
     expect(find.byKey(const Key('brain_hero')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  const fastBands = [30000.0, 30000.0, 32000.0, 35000.0, 60000.0];
+
+  FakeBatteryBridge chargingBridge({int currentMa = 5000, int voltageMv = 4400}) {
+    final sim = buildChargeSim(
+      bands: fastBands,
+      startTs: kBaseTs,
+      startLevel: 20,
+      endLevel: 62,
+      step: 6,
+      currentMa: currentMa,
+      voltageMv: voltageMv,
+      fullEnd: false,
+      unplug: false,
+    );
+    final lastTs = sim.last.ts;
+    final bridge = FakeBatteryBridge(
+      snapshot: snap(percent: 62, status: BbStatus.charging, plugged: BbPlugged.ac, ts: lastTs + 5000),
+    );
+    bridge.seedTelemetry(sim);
+    return bridge;
+  }
+
+  testWidgets('charging dashboard shows watts, speed tier, charger card and tier-coloured gauge', (tester) async {
+    await usePhoneView(tester);
+    final bridge = chargingBridge();
+    final controller = await pumpApp(tester, bridge);
+    expect(controller.predictionSource, 'learned');
+
+    expect(find.byKey(const Key('charger_card')), findsOneWidget);
+    await scrollTo(tester, find.byKey(const Key('charger_card')));
+    expect(tester.widget<Text>(find.byKey(const Key('charger_name'))).data, contains('Fast charger'));
+    expect(tester.widget<Text>(find.byKey(const Key('charger_subtitle'))).data, contains('22 W into battery'));
+    expect(tester.widget<Text>(find.byKey(const Key('charger_subtitle'))).data, contains('%/min'));
+    expect(tester.widget<Text>(find.byKey(const Key('charger_progress'))).data, contains('+42%'));
+    expect(find.byKey(const Key('charger_tier')), findsOneWidget);
+    expect(find.text('Fast'), findsOneWidget);
+    expect(find.byKey(const Key('name_charger_button')), findsOneWidget);
+
+    // The gauge follows the measured tier: fast = mint->lime, 2.1 s pulse.
+    final gauge = tester.widget<BatteryGauge>(find.byType(BatteryGauge));
+    expect(gauge.charging, isTrue);
+    expect(gauge.pulseMs, 2100);
+    final ctx = tester.element(find.byType(BatteryGauge));
+    final palette = ctx.palette;
+    expect(gauge.startColor, palette.mint);
+    expect(gauge.endColor, palette.accent);
+
+    // Tier style table (pure colours + pulse per tier).
+    expect(chargerGaugeStyle(palette, 'standard').start, palette.sky);
+    expect(chargerGaugeStyle(palette, 'standard').pulseMs, 2600);
+    expect(chargerGaugeStyle(palette, 'fast').pulseMs, 2100);
+    expect(chargerGaugeStyle(palette, 'super').start, palette.accent);
+    expect(chargerGaugeStyle(palette, 'super').pulseMs, 1500);
+    expect(chargerGaugeStyle(palette, 'ultra').end, palette.coral);
+    expect(chargerGaugeStyle(palette, 'ultra').pulseMs, 1000);
+    expect(chargerTierColors(palette, 'ultra').fg, palette.coral);
+
+    // Rename the charger from the dashboard card.
+    await tester.tap(find.byKey(const Key('name_charger_button')));
+    await settle(tester);
+    expect(find.text('Name this charger'), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('charger_name_field')), 'My 67W Realme');
+    await tester.tap(find.byKey(const Key('charger_name_save')));
+    await settle(tester, ms: 600);
+    expect(controller.engine.profiles.first.name, 'My 67W Realme');
+    expect(bridge.engineState, contains('My 67W Realme'));
+    expect(tester.widget<Text>(find.byKey(const Key('charger_name'))).data, 'My 67W Realme');
+    expect(find.byKey(const Key('name_charger_button')), findsNothing);
+    expect(find.textContaining('Charger saved as'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a standard-speed charger gets standard tier styling', (tester) async {
+    await usePhoneView(tester);
+    final bridge = chargingBridge(currentMa: 500, voltageMv: 4000);
+    final controller = await pumpApp(tester, bridge);
+    expect(controller.learnedForecast!.charge!.tier, 'standard');
+    expect(controller.learnedForecast!.charge!.watts, closeTo(2.0, 0.2));
+    await scrollTo(tester, find.byKey(const Key('charger_card')));
+    expect(find.text('Standard'), findsOneWidget);
+    expect(tester.widget<Text>(find.byKey(const Key('charger_name'))).data, contains('Standard charger'));
+    expect(tester.widget<BatteryGauge>(find.byType(BatteryGauge)).pulseMs, 2600);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('brain charging card shows the live session, learned charger and rename flow', (tester) async {
+    await usePhoneView(tester);
+    final bridge = chargingBridge();
+    final controller = await pumpApp(tester, bridge);
+    await tester.tap(find.byKey(const Key('nav_brain')));
+    await settle(tester, ms: 700);
+
+    await scrollTo(tester, find.byKey(const Key('brain_charging_card')));
+    expect(find.byKey(const Key('charge_live')), findsOneWidget);
+    expect(tester.widget<Text>(find.byKey(const Key('charge_live_watts'))).data, contains('22 W'));
+    expect(tester.widget<Text>(find.byKey(const Key('charge_live_name'))).data, contains('Fast charger'));
+    expect(tester.widget<Text>(find.byKey(const Key('charge_live_detail'))).data, contains('to full'));
+    expect(find.text('Fast'), findsWidgets);
+    expect(find.textContaining('This session +42%'), findsOneWidget);
+
+    // Saved charger row with learned times and a Name action.
+    await scrollTo(tester, find.byKey(const Key('charger_row_1')));
+    expect(find.byKey(const Key('charger_row_1')), findsOneWidget);
+    expect(find.textContaining('peak ~22 W'), findsOneWidget);
+    expect(find.textContaining('to 50%'), findsWidgets);
+    expect(find.byKey(const Key('rename_charger_1')), findsOneWidget);
+    expect(find.text('NOW'), findsWidgets);
+
+    await tester.ensureVisible(find.byKey(const Key('rename_charger_1')));
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.byKey(const Key('rename_charger_1')));
+    await settle(tester);
+    await tester.enterText(find.byKey(const Key('charger_name_field')), 'Office 18W');
+    await tester.tap(find.byKey(const Key('charger_name_save')));
+    await settle(tester, ms: 600);
+
+    expect(controller.engine.profiles.first.name, 'Office 18W');
+    expect(find.text('Office 18W'), findsWidgets);
+    expect(tester.widget<Text>(find.byKey(const Key('charge_live_name'))).data, 'Office 18W');
+    expect(find.text('Name this charger'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

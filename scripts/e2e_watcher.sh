@@ -12,6 +12,8 @@
 #       saves `dumpsys notification --noredact` for inspection
 #   E2E:DUMP:brain
 #       pulls the learning database and engine state while the app is installed
+#   E2E:DUMP:braincharge
+#       same, after the charging/charger-profile block (brain-charge.db)
 #   E2E:DONE
 #       stops the watcher
 #
@@ -139,6 +141,11 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
           adb exec-out run-as "$PKG" cat files/engine_state.json > "$OUT/engine_state.json" 2>/dev/null || true
           log "dumped learning database + engine state"
           ;;
+        E2E:DUMP:braincharge)
+          adb exec-out run-as "$PKG" cat databases/batterybot.db > "$OUT/brain-charge.db" 2>/dev/null || true
+          adb exec-out run-as "$PKG" cat files/engine_state.json > "$OUT/engine-charge.json" 2>/dev/null || true
+          log "dumped charging database + charger profiles"
+          ;;
         E2E:DONE)
           saw_done=1
           log "test reported DONE"
@@ -170,6 +177,10 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
             E2E:DUMP:brain)
               adb exec-out run-as "$PKG" cat databases/batterybot.db > "$OUT/brain-test.db" 2>/dev/null || true
               adb exec-out run-as "$PKG" cat files/engine_state.json > "$OUT/engine_state.json" 2>/dev/null || true
+              ;;
+            E2E:DUMP:braincharge)
+              adb exec-out run-as "$PKG" cat databases/batterybot.db > "$OUT/brain-charge.db" 2>/dev/null || true
+              adb exec-out run-as "$PKG" cat files/engine_state.json > "$OUT/engine-charge.json" 2>/dev/null || true
               ;;
           esac
         done < "$OUT/.markers.tmp"

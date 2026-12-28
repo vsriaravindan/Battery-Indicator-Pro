@@ -1,10 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../core/app_controller.dart';
+import '../core/brain.dart';
 import '../core/format.dart';
 import '../core/models.dart';
 import 'alarm_style.dart';
 import 'battery_gauge.dart';
+import 'charger_dialogs.dart';
 import 'kit.dart';
 import 'theme.dart';
 
@@ -46,6 +48,10 @@ class DashboardPage extends StatelessWidget {
                 _HeroCard(controller: controller),
                 const SizedBox(height: 14),
                 _ForecastCard(controller: controller, onOpenBrain: onOpenBrain),
+                if (s.charging && s.pluggedIn) ...[
+                  const SizedBox(height: 12),
+                  _ChargerCard(controller: controller, onOpenBrain: onOpenBrain),
+                ],
                 SectionLabel('Vitals', trailing: _UpdatedLabel(snapshot: s)),
                 _VitalsGrid(controller: controller),
                 if (enabledAlarms.isNotEmpty) ...[
@@ -248,9 +254,17 @@ class _HeroCard extends StatelessWidget {
     final prediction = controller.prediction;
     final charging = s.charging;
     final levelColor = p.levelColor(s.percent);
+    final lf = controller.learnedForecast;
+    final chargeTier = lf != null && lf.kind == 'charge' ? (lf.charge?.tier ?? 'unknown') : 'unknown';
+    // While charging, the gauge's colour and pulse speed follow the measured
+    // charging tier: grey-blue (standard) -> mint (fast) -> lime (super) ->
+    // amber/coral (ultra).
+    final gaugeStyle = charging
+        ? chargerGaugeStyle(p, chargeTier)
+        : (start: levelColor, end: Color.lerp(levelColor, p.mint, 0.4)!, pulseMs: 2100);
     final tone = charging ? p.mint : (s.full ? p.good : (s.notCharging ? p.amber : levelColor));
-    final startColor = charging ? p.accent : levelColor;
-    final endColor = charging ? p.mint : Color.lerp(levelColor, p.mint, 0.4)!;
+    final startColor = gaugeStyle.start;
+    final endColor = gaugeStyle.end;
 
     final now = s.timestampMs;
     String etaLine;
@@ -321,6 +335,7 @@ class _HeroCard extends StatelessWidget {
             trackColor: p.surfaceHigh,
             tickColor: p.faint,
             charging: charging,
+            pulseMs: gaugeStyle.pulseMs,
             size: 244,
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -633,6 +648,122 @@ class _ForecastCard extends StatelessWidget {
             const SizedBox(width: 4),
             Icon(Icons.chevron_right_rounded, color: p.faint, size: 22),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ChargerCard extends StatelessWidget {
+  const _ChargerCard({required this.controller, this.onOpenBrain});
+
+  final AppController controller;
+  final VoidCallback? onOpenBrain;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final lf = controller.learnedForecast;
+    final ci = lf != null && lf.kind == 'charge' ? lf.charge : null;
+    final tier = ci?.tier ?? 'unknown';
+    final tone = chargerTierColors(p, tier);
+    final watts = ci?.watts;
+    final pctMin = ci?.pctPerMin;
+    final name = ci?.profileName;
+
+    final String title;
+    if (name != null) {
+      title = name;
+    } else if (ci != null && (ci.sessionGainPct ?? 0) >= 1) {
+      title = 'Identifying charger…';
+    } else {
+      title = 'Measuring charging speed…';
+    }
+
+    final parts = <String>[];
+    if (watts != null && watts > 0) {
+      parts.add('~${watts.toStringAsFixed(watts >= 10 ? 0 : 1)} W into battery');
+    }
+    if (pctMin != null && pctMin > 0) parts.add('${pctMin.toStringAsFixed(1)} %/min');
+    final peak = ci?.peakWatts;
+    if (peak != null && (watts == null || peak > watts + 2)) {
+      parts.add('peak ${peak.round()} W');
+    }
+    final subtitle = parts.isEmpty ? 'Measured from how fast the charge level rises' : parts.join(' · ');
+    final gain = ci?.sessionGainPct;
+    final mins = ci?.sessionMinutes;
+    final progress = gain != null && gain >= 1 && mins != null && mins >= 0.5
+        ? '+${gain.round()}% in ${formatDurationShort((mins * 60000).round())}'
+        : null;
+    final profileId = ci?.profileId;
+
+    return BbCard(
+      key: const Key('charger_card'),
+      radius: 24,
+      padding: const EdgeInsets.fromLTRB(16, 14, 10, 14),
+      onTap: onOpenBrain,
+      child: Row(
+        children: [
+          Container(
+            width: 46,
+            height: 46,
+            decoration: BoxDecoration(color: tone.bg, borderRadius: BorderRadius.circular(16)),
+            child: Icon(Icons.power_rounded, color: tone.fg, size: 24),
+          ),
+          const SizedBox(width: 13),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Text(
+                      'CHARGER',
+                      style: manrope(9.5, weight: FontWeight.w800, color: p.muted, letterSpacing: 1.2),
+                    ),
+                    const Spacer(),
+                    ShadePill(
+                      chargeTierLabel(tier),
+                      key: const Key('charger_tier'),
+                      dense: true,
+                      fg: tone.fg,
+                      bg: tone.bg,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  title,
+                  key: const Key('charger_name'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: sora(16, weight: FontWeight.w600, color: p.text, letterSpacing: -0.3),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  key: const Key('charger_subtitle'),
+                  style: manrope(12, color: p.muted, height: 1.3),
+                ),
+                if (progress != null) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    '$progress this session',
+                    key: const Key('charger_progress'),
+                    style: manrope(11.5, weight: FontWeight.w600, color: p.accentInk),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (profileId != null && !(ci?.userNamed ?? false))
+            TextButton(
+              key: const Key('name_charger_button'),
+              onPressed: () => showChargerRenameDialog(context, controller, profileId),
+              child: const Text('Name'),
+            )
+          else if (onOpenBrain != null)
+            Icon(Icons.chevron_right_rounded, color: p.faint, size: 22),
         ],
       ),
     );

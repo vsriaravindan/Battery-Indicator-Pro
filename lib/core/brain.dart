@@ -215,3 +215,94 @@ List<ChargePlugSummary> chargeSummaries(LearningEngine engine) {
   });
   return (last7: n1 > 0 ? s1 / n1 : null, prev7: n0 > 0 ? s0 / n0 : null);
 }
+
+
+/// Short human label for a charging speed tier.
+String chargeTierLabel(String tier) {
+  switch (tier) {
+    case 'standard':
+      return 'Standard';
+    case 'fast':
+      return 'Fast';
+    case 'super':
+      return 'Super fast';
+    case 'ultra':
+      return 'Ultra fast';
+    default:
+      return 'Measuring';
+  }
+}
+
+/// Saved charger profile with its learned time bands.
+class ChargerProfileSummary {
+  const ChargerProfileSummary({
+    required this.id,
+    required this.name,
+    required this.userNamed,
+    required this.tier,
+    required this.sessions,
+    required this.points,
+    required this.peakWatts,
+    required this.lastTs,
+    required this.ms0to50,
+    required this.ms50to80,
+    required this.ms80to100,
+    required this.ms20to100,
+    required this.active,
+  });
+
+  final int id;
+  final String name;
+  final bool userNamed;
+  final String tier;
+  final int sessions;
+  final int points;
+  final double? peakWatts;
+  final int lastTs;
+  final int ms0to50;
+  final int ms50to80;
+  final int ms80to100;
+  final int ms20to100;
+  final bool active;
+}
+
+/// Charger profiles, most recently used first.
+List<ChargerProfileSummary> chargerProfiles(LearningEngine engine, {int activeProfileId = 0}) {
+  final sorted = [...engine.profiles]..sort((a, b) => b.lastTs.compareTo(a.lastTs));
+  final out = <ChargerProfileSummary>[];
+  final live = engine.chargeTrail;
+  for (final p in sorted) {
+    final bands = engine.profileBands(p);
+    final liveHere = live != null && live.profileId == p.id && live.observedPoints > 0;
+    int sum(int from, int to) {
+      var ms = 0.0;
+      for (var pct = from; pct < to; pct++) {
+        ms += bands[LearningEngine.bandFor(pct)];
+      }
+      return ms.round();
+    }
+
+    var pts = 0;
+    for (final n in p.n) {
+      pts += n;
+    }
+    out.add(ChargerProfileSummary(
+      id: p.id,
+      name: engine.chargerDisplayName(p),
+      userNamed: p.name != null && p.name!.trim().isNotEmpty,
+      tier: LearningEngine.chargeTierForWatts(
+        p.powerN > 0 ? p.peakW : (liveHere && live.powerSamples > 0 ? live.peakW : null),
+      ),
+      sessions: p.sessions + (liveHere ? 1 : 0),
+      points: pts + (liveHere ? live.observedPoints : 0),
+      peakWatts: p.powerN > 0 ? p.peakW : (liveHere && live.powerSamples > 0 ? live.peakW : null),
+      lastTs: p.lastTs,
+      ms0to50: sum(0, 50),
+      ms50to80: sum(50, 80),
+      ms80to100: sum(80, 100),
+      ms20to100: sum(20, 100),
+      active: p.id == activeProfileId,
+    ));
+  }
+  return out;
+}

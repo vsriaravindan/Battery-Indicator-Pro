@@ -75,6 +75,9 @@ class MonitorService : Service() {
     }
 
     private fun telemetryIntervalMs(): Long {
+        // While charging, keep sampling every 30 s even with the screen off so
+        // the charger profile and time-to-full estimate have fresh data.
+        if (lastSnapshot?.charging == true) return 30_000L
         val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
         return if (pm.isInteractive) 30_000L else 120_000L
     }

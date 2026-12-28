@@ -57,7 +57,7 @@ adb logcat -d > "$OUT/logcat-test.txt"
 n=$(ls "$OUT/screenshots"/*.png 2>/dev/null | wc -l | tr -d ' ')
 echo "=== integration exit=$code screenshots=$n at $(date -u +%H:%M:%S) ===" | tee -a "$OUT/integration-test.txt"
 
-if [ "$code" -ne 0 ] || [ "$n" -lt 18 ]; then
+if [ "$code" -ne 0 ] || [ "$n" -lt 21 ]; then
   echo "E2E_FAIL exit=$code screenshots=$n" | tee -a "$OUT/checks.txt"
   tail -60 "$OUT/integration-test.txt"
   exit 1
@@ -97,6 +97,29 @@ try:
         sys.exit(1)
 except Exception as e:
     print("BRAIN_FAIL:", e)
+    sys.exit(1)
+PY
+if [ $? -ne 0 ]; then code=1; fi
+
+python3 - "$OUT/brain-charge.db" "$OUT/engine-charge.json" >> "$OUT/checks.txt" 2>&1 <<'PY'
+import json, os, sqlite3, sys
+db, state = sys.argv[1], sys.argv[2]
+try:
+    con = sqlite3.connect(db)
+    t = con.execute("select count(*) from telemetry").fetchone()[0]
+    cf = con.execute("select count(*) from forecasts where kind='charge'").fetchone()[0]
+    eng = json.load(open(state)) if os.path.exists(state) and os.path.getsize(state) > 2 else {}
+    profiles = eng.get("profiles") or []
+    trail = eng.get("chargeTrail") or {}
+    names = [(p.get("id"), p.get("sessions"), round(p.get("peakW") or 0, 1), len([n for n in (p.get("n") or []) if n > 0])) for p in profiles]
+    print(f"CHARGE_DB: telemetry={t} charge_forecasts={cf} profiles={names} active_profile={trail.get('profileId')} power_samples={trail.get('powerSamples')}")
+    if t >= 40 and cf >= 1 and len(profiles) >= 1 and (profiles[0].get("sessions") or 0) >= 2 and trail.get("profileId") == profiles[0].get("id") and (profiles[0].get("peakW") or 0) > 15:
+        print("CHARGE_OK: charger profile learned a taper, learned watts, matched the live session and logged forecasts")
+    else:
+        print("CHARGE_FAIL: expected telemetry>=40, charge forecasts>=1, a profile with 2+ learned sessions and peakW>15, matched to the active session")
+        sys.exit(1)
+except Exception as e:
+    print("CHARGE_FAIL:", e)
     sys.exit(1)
 PY
 if [ $? -ne 0 ]; then code=1; fi

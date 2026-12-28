@@ -18,9 +18,9 @@ flutter test test/
 | `test/models_test.dart` | snapshot / log / alarm / settings JSON round-trips, label mapping |
 | `test/controller_test.dart` | controller init, broadcasts, alarms, settings, history, backup/restore |
 | `test/app_widget_test.dart` | dashboard, navigation, history UI, alarm presets/editor/ringing banner, settings, preview, backup/restore, help |
-| `test/learning_engine_test.dart` | RLS recovery, per-app drain learning and forecast ordering, warm-up gating, screen-off standby learning, feature effects (brightness / saver / temperature), charging-curve learning and priors, forecast scoring, conformal range widening on noisy data, JSON persistence |
+| `test/learning_engine_test.dart` | RLS recovery, per-app drain learning and forecast ordering, warm-up gating, screen-off standby learning, feature effects (brightness / saver / temperature), charging-curve learning and priors, charger profiles (fast vs slow separation, matching, live-session adaptation, watts tiers, rename/auto-name, persistence, accuracy vs plug-only), forecast scoring, conformal range widening on noisy data, JSON persistence |
 | `test/learning_flow_test.dart` | controller loads telemetry + engine state, learned vs classic prediction, state reuse across restarts, incremental ingest, usage access later, clear learning data, CSV export, charge fallback; brain report helpers (usage windows, accuracy trend, charge summaries) |
-| `test/brain_widget_test.dart` | Brain tab hero / why / apps / accuracy / charging / data cards, usage-access prompt and grant flow, dashboard learned forecast opens Brain, settings export + clear learning data, Forever retention |
+| `test/brain_widget_test.dart` | Brain tab hero / why / apps / accuracy / charging / data cards, usage-access prompt and grant flow, dashboard learned forecast opens Brain, charging dashboard (charger card, watts, tier pill, tier-coloured gauge + pulse, inline rename), Brain charging card (live session, saved charger, Name flow), settings export + clear learning data, Forever retention |
 
 Widget tests load the bundled Sora and Manrope fonts and run at a phone-sized
 viewport (411 × 914 dp).
@@ -58,6 +58,15 @@ The `e2e` job builds the real debug APK, boots a Pixel 6 AVD (API 34,
    learned forecast. Asserts the learned ETA contains "left", then captures the
    Brain hero, accuracy, charging and data sections. With usage access granted
    by the host script, the tab shows Chrome/Maps labels and estimated impact.
+7. **Charging & charger profiles** — switches the emulator battery to 60%
+   charging, clears learning data, imports a deterministic charging session
+   through `importLearningData` (two complete fast-charger sessions at 5000 mA
+   × 4400 mV to learn the taper, then an in-progress 30→60% session), waits for
+   a ready matched charging forecast and asserts: prediction source `learned`,
+   tier `fast`, ~22 W into battery, profile name "Fast charger", ETA within
+   20–48 min. Captures the Brain charging hero, the live charging card and the
+   dashboard charger card, and checks the gauge pulse is on the fast tier
+   (2.1 s). The watcher pulls `brain-charge.db` + `engine-charge.json` first.
 
 ### Host watcher
 
@@ -70,6 +79,8 @@ logcat (tag `BBOT`) and `scripts/e2e_watcher.sh` reacts:
 | `E2E:SHOT:<name>` | pulls the in-app rendered PNG from `cache/e2e_shots/<name>.png` (falls back to `adb screencap`) |
 | `E2E:DUMP:notifications:<name>` | saves `dumpsys notification --noredact` to `artifacts/notifications-<name>.txt` |
 | `E2E:DUMP:brain` | pulls `databases/batterybot.db` and `files/engine_state.json` to `artifacts/` while the app is still installed |
+| `E2E:DUMP:braincharge` | pulls the same files as `brain-charge.db` / `engine-charge.json` after the charging block |
+| `E2E:CHARGE:...` | logged only (charger, tier, watts, ETA) |
 | `E2E:DONE` | stops the watcher |
 
 The watcher also grants `POST_NOTIFICATIONS` and `GET_USAGE_STATS` (usage
@@ -91,6 +102,9 @@ walks the battery from 64% to 61% with the app in the background, and checks:
   screen-on windows (`BRAIN_OK`)
 - with the UI closed and usage access granted via `appops`, the monitor records
   a real telemetry sample at level 61 with screen-on context (`TELEMETRY_OK`)
+- after the charging block, `CHARGE_OK`: telemetry ≥ 40 rows, at least one
+  charge forecast, one saved charger profile with ≥ 2 learned sessions and
+  peak > 15 W, matched to the active session trail
 - both widget providers are registered
 - `scripts/ui_widget_e2e.py` opens Settings, taps **Add BatteryBot Full
   widget**, confirms the launcher dialog, and reads the home screen back to
@@ -101,8 +115,9 @@ walks the battery from 64% to 61% with the app in the background, and checks:
 
 The `e2e-artifacts` upload contains:
 
-- `screenshots/*.png` — one in-app frame per checkpoint (1080 × 2400); 19 frames, including the four Brain screens
+- `screenshots/*.png` — one in-app frame per checkpoint (1080 × 2400); 22 frames, including the four Brain screens and three charging frames
 - `brain-test.db`, `engine_state.json` — the learning database and model state pulled by the watcher at the `E2E:DUMP:brain` marker, before `flutter test` uninstalls the app
+- `brain-charge.db`, `engine-charge.json` — the same files after the charging block (`E2E:DUMP:braincharge`), used for the `CHARGE_OK` check
 - `integration-test.txt`, `watcher.log`, `battery-log.txt`, `logcat-test.txt`
 - `notifications-ringing.txt`, `notifications-stopped.txt`, `notifications-final.txt`
 - `batterybot.db`, `batterybot_prefs.xml`, `services-final.txt`, `checks.txt`
