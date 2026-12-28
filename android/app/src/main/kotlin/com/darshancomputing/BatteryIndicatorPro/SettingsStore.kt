@@ -92,6 +92,11 @@ class SettingsStore(context: Context) {
         const val RT_ACTIVE_ALARMS = "rt_active_alarms"
         const val RT_MONITOR_ACTIVE = "rt_monitor_active"
         const val RT_SERVICE_RUNNING = "rt_service_running"
+        const val RT_ENGINE_ETA = "rt_engine_eta"
+        const val RT_USAGE_LAST_TS = "rt_usage_last_ts"
+        const val RT_USAGE_OPEN_ID = "rt_usage_open_id"
+        const val RT_USAGE_OPEN_PKG = "rt_usage_open_pkg"
+        const val RT_USAGE_OPEN_START = "rt_usage_open_start"
 
         val DEFAULTS: LinkedHashMap<String, Any> = linkedMapOf(
             KEY_THEME to "system",
@@ -103,7 +108,7 @@ class SettingsStore(context: Context) {
             KEY_ICON_STYLE to "plain",
             KEY_INDICATE_CHARGING to true,
             KEY_LOGGING_ENABLED to true,
-            KEY_MAX_LOG_AGE_DAYS to 28,
+            KEY_MAX_LOG_AGE_DAYS to 0,
             KEY_PREDICTION_TYPE to "auto",
             KEY_START_AT_BOOT to "always",
             KEY_ALARM_STYLE to "notify",

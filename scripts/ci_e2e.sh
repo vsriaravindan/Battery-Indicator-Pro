@@ -29,6 +29,7 @@ sleep 2
 # ---------------------------------------------------- prepare real app install
 adb install -r "$OUT/app-debug.apk" > "$OUT/install-pre.txt" 2>&1
 adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1
+adb shell appops set "$PKG" GET_USAGE_STATS allow >/dev/null 2>&1
 adb shell dumpsys battery reset >/dev/null 2>&1
 adb shell dumpsys battery unplug >/dev/null 2>&1
 adb shell dumpsys battery set status 3 >/dev/null 2>&1
@@ -56,7 +57,7 @@ adb logcat -d > "$OUT/logcat-test.txt"
 n=$(ls "$OUT/screenshots"/*.png 2>/dev/null | wc -l | tr -d ' ')
 echo "=== integration exit=$code screenshots=$n at $(date -u +%H:%M:%S) ===" | tee -a "$OUT/integration-test.txt"
 
-if [ "$code" -ne 0 ] || [ "$n" -lt 14 ]; then
+if [ "$code" -ne 0 ] || [ "$n" -lt 18 ]; then
   echo "E2E_FAIL exit=$code screenshots=$n" | tee -a "$OUT/checks.txt"
   tail -60 "$OUT/integration-test.txt"
   exit 1
@@ -67,10 +68,44 @@ if grep -qE "FATAL EXCEPTION|Fatal signal" "$OUT/logcat-test.txt"; then
 fi
 echo "E2E_OK: integration flow passed with $n frames" | tee -a "$OUT/checks.txt"
 
+# ------------------------------------------- learning engine persistence
+adb exec-out run-as "$PKG" cat databases/batterybot.db > "$OUT/brain-test.db" 2>/dev/null
+adb exec-out run-as "$PKG" cat files/engine_state.json > "$OUT/engine_state.json" 2>/dev/null
+python3 - "$OUT/brain-test.db" "$OUT/engine_state.json" >> "$OUT/checks.txt" 2>&1 <<'PY'
+import json, os, sqlite3, sys
+db, state = sys.argv[1], sys.argv[2]
+try:
+    con = sqlite3.connect(db)
+    tables = {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
+    missing = {"telemetry", "usage_sessions", "apps", "forecasts"} - tables
+    if missing:
+        print("BRAIN_TABLES_FAIL: missing", sorted(missing))
+        sys.exit(1)
+    t = con.execute("select count(*) from telemetry").fetchone()[0]
+    u = con.execute("select count(*) from usage_sessions").fetchone()[0]
+    a = con.execute("select count(*) from apps").fetchone()[0]
+    f = con.execute("select count(*) from forecasts").fetchone()[0]
+    res = con.execute("select count(*) from forecasts where outcome='resolved'").fetchone()[0]
+    cov = con.execute("select count(*) from forecasts where covered=1").fetchone()[0]
+    eng = json.load(open(state)) if os.path.exists(state) and os.path.getsize(state) > 2 else {}
+    onw = (eng.get("on") or {}).get("count") or 0
+    print(f"BRAIN_DB: telemetry={t} usage={u} apps={a} forecasts={f} resolved={res} covered={cov} state_on_windows={onw}")
+    if t >= 200 and u >= 2 and a >= 2 and f >= 1 and res >= 1 and onw >= 20:
+        print("BRAIN_OK: telemetry, usage sessions, scored forecasts and learned state persisted")
+    else:
+        print("BRAIN_FAIL: expected telemetry>=200 usage>=2 apps>=2 forecasts>=1 resolved>=1 state_windows>=20")
+        sys.exit(1)
+except Exception as e:
+    print("BRAIN_FAIL:", e)
+    sys.exit(1)
+PY
+if [ $? -ne 0 ]; then code=1; fi
+
 # ------------------------------------------- real app: persistent monitoring
 adb shell am force-stop "$PKG" >/dev/null 2>&1
 adb install -r "$OUT/app-debug.apk" > "$OUT/install-real.txt" 2>&1
 adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1
+adb shell appops set "$PKG" GET_USAGE_STATS allow >/dev/null 2>&1
 adb logcat -c >/dev/null 2>&1
 adb shell am start -n "$PKG/.MainActivity" >> "$OUT/install-real.txt" 2>&1
 sleep 7
@@ -84,7 +119,8 @@ for lvl in 64 63 62 61; do
 done
 adb shell dumpsys battery set temp 345 >/dev/null 2>&1
 adb shell dumpsys battery set voltage 3980 >/dev/null 2>&1
-sleep 3
+# Give the background monitor time for a real telemetry tick (screen-on cadence 30 s).
+sleep 34
 
 adb shell dumpsys activity services "$PKG" > "$OUT/services-final.txt" 2>&1
 adb shell dumpsys notification --noredact > "$OUT/notifications-final.txt" 2>&1
@@ -129,6 +165,26 @@ try:
         sys.exit(1)
 except Exception as e:
     print("LOG_FAIL:", e)
+    sys.exit(1)
+PY
+if [ $? -ne 0 ]; then code=1; fi
+
+python3 - "$OUT/batterybot.db" >> "$OUT/checks.txt" 2>&1 <<'PY'
+import sqlite3, sys
+try:
+    con = sqlite3.connect(sys.argv[1])
+    n = con.execute("select count(*) from telemetry").fetchone()[0]
+    row = con.execute("select ts, level, screen, fg, saver, net, boot from telemetry order by id desc limit 1").fetchone()
+    u = con.execute("select count(*) from usage_sessions").fetchone()[0]
+    lastpkg = con.execute("select pkg from usage_sessions order by end_ts desc limit 1").fetchone()
+    print(f"LIVE_TELEMETRY: rows={n} last={row} usage_sessions={u} last_usage={lastpkg}")
+    if n >= 1 and row and row[1] == 61 and row[2] == 1:
+        print("TELEMETRY_OK: background monitor sampled battery + screen context while UI was closed")
+    else:
+        print("TELEMETRY_FAIL: expected at least one sample at level 61 with screen on")
+        sys.exit(1)
+except Exception as e:
+    print("TELEMETRY_FAIL:", e)
     sys.exit(1)
 PY
 if [ $? -ne 0 ]; then code=1; fi

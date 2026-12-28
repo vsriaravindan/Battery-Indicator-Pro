@@ -493,7 +493,7 @@ class AppSettings {
     this.iconStyle = 'plain',
     this.indicateCharging = true,
     this.loggingEnabled = true,
-    this.maxLogAgeDays = 28,
+    this.maxLogAgeDays = 0,
     this.predictionType = 'auto',
     this.startAtBoot = 'always',
     this.defaultAlarmStyle = 'notify',

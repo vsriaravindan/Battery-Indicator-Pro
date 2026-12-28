@@ -1,12 +1,16 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
 import 'format.dart';
 import 'insights.dart';
+import 'learning_engine.dart';
 import 'models.dart';
 import 'platform.dart';
 import 'predictor.dart';
+import 'telemetry.dart';
 
 /// Single source of truth for the UI. It pulls the initial state from the
 /// native monitor, follows battery broadcasts and re-derives forecasts,
@@ -34,7 +38,25 @@ class AppController extends ChangeNotifier {
   List<ChargingSession> sessions = [];
   SessionSummary sessionSummary = SessionSummary.empty;
   Prediction? prediction;
+  Prediction? classicPrediction;
+
+  /// Which estimator produced [prediction]: `learned`, `classic` or `none`.
+  String predictionSource = 'none';
   int statusSince = 0;
+
+  // ------------------------------------------------------- learning engine
+  LearningEngine engine = LearningEngine();
+  LearningForecast? learnedForecast;
+  bool usageAccess = false;
+  LearningStats learningStats = const LearningStats();
+  Map<String, String> appLabels = {};
+  List<UsageSessionRow> usageSessions = [];
+  List<ForecastRow> recentForecasts = [];
+  bool _learningSyncing = false;
+  bool _learningQueued = false;
+  bool _clearingLearning = false;
+  bool _engineDirty = false;
+  String _lastEtaJson = '';
 
   StreamSubscription<BatterySnapshot>? _sub;
   bool _refreshing = false;
@@ -55,7 +77,14 @@ class AppController extends ChangeNotifier {
       await _loadSystemState();
       final ev = await bridge.getLastAlarmEvent();
       if (ev != null && ev.tsMs > _dismissedEventTs) alarmEvent = ev;
+      try {
+        engine = LearningEngine.fromJsonString(await bridge.readEngineState());
+      } catch (_) {
+        engine = LearningEngine();
+      }
+      await _syncLearning(initial: true, forceViews: true);
       _recompute();
+      _pushEngineEta();
       _sub = bridge.snapshots.listen(_onSnapshot);
       ready = true;
       notifyListeners();
@@ -73,13 +102,16 @@ class AppController extends ChangeNotifier {
     notificationsEnabled = await bridge.notificationsEnabled();
     ignoringOptimizations = await bridge.isIgnoringBatteryOptimizations();
     serviceRunning = await bridge.isServiceRunning();
+    usageAccess = await bridge.hasUsageAccess();
   }
 
   void _onSnapshot(BatterySnapshot next) {
     snapshot = next;
     _recompute();
+    _pushEngineEta();
     notifyListeners();
     unawaited(_refreshFromNative());
+    unawaited(_syncLearning());
   }
 
   Future<void> _refreshFromNative() async {
@@ -116,17 +148,209 @@ class AppController extends ChangeNotifier {
   }
 
   void _recompute() {
+    final now = snapshot.timestampMs;
     final ascending = logs.reversed.toList();
-    sessions = deriveChargingSessions(ascending, current: snapshot, nowMs: snapshot.timestampMs);
+    sessions = deriveChargingSessions(ascending, current: snapshot, nowMs: now);
     sessionSummary = summarizeSessions(sessions);
     statusSince = statusSinceMs(logs, snapshot);
-    if (statusSince <= 0) statusSince = snapshot.timestampMs;
-    prediction = computePrediction(
+    if (statusSince <= 0) statusSince = now;
+    classicPrediction = computePrediction(
       logsAscending: ascending,
       current: snapshot,
       mode: settings.predictionType,
-      nowMs: snapshot.timestampMs,
+      nowMs: now,
     );
+    learnedForecast = engine.forecastForSnapshot(snapshot, nowMs: now > 0 ? now : null);
+    final lf = learnedForecast;
+    final charging = snapshot.charging && snapshot.pluggedIn;
+    final onBattery = snapshot.status == BbStatus.discharging && snapshot.plugged == BbPlugged.unplugged;
+    final usable = lf != null &&
+        lf.ready &&
+        lf.predMs > 0 &&
+        (lf.kind == 'charge') == charging &&
+        (charging || onBattery);
+    if (usable) {
+      prediction = Prediction(
+        predictedAtMs: lf.ts + lf.predMs,
+        remainingMs: math.max(0, lf.predMs),
+        charged: lf.charged,
+        nowMs: lf.ts,
+      );
+      predictionSource = 'learned';
+    } else {
+      prediction = classicPrediction;
+      predictionSource = classicPrediction != null ? 'classic' : 'none';
+    }
+  }
+
+  // ----------------------------------------------------------- learning
+
+  /// Processes new telemetry in bounded pages and persists the engine state.
+  Future<void> _syncLearning({bool initial = false, bool forceViews = false}) async {
+    if (_clearingLearning) return;
+    if (_learningSyncing) {
+      _learningQueued = true;
+      return;
+    }
+    _learningSyncing = true;
+    var pages = 0;
+    try {
+      final now = snapshot.timestampMs > 0 ? snapshot.timestampMs : DateTime.now().millisecondsSinceEpoch;
+      if (engine.lastId == 0) {
+        final first = await bridge.getTelemetry(fromTs: now - 45 * 86400000, limit: 5000);
+        if (first.isNotEmpty) {
+          await _ingestPage(first);
+          pages++;
+          var cursor = first.last.id;
+          while (pages < 60) {
+            final next = await bridge.getTelemetry(sinceId: cursor, limit: 5000);
+            if (next.isEmpty) break;
+            await _ingestPage(next);
+            pages++;
+            cursor = next.last.id;
+            if (next.length < 5000) break;
+          }
+        }
+      } else {
+        while (pages < 40) {
+          final page = await bridge.getTelemetry(sinceId: engine.lastId, limit: 5000);
+          if (page.isEmpty) break;
+          await _ingestPage(page);
+          pages++;
+          if (page.length < 5000) break;
+        }
+      }
+      await _flushEngineOutboxes();
+      if (pages > 0 || initial || _engineDirty) {
+        await bridge.writeEngineState(engine.toJsonString());
+        _engineDirty = false;
+      }
+      if (pages > 0 || initial || forceViews) {
+        await _reloadLearningViews(now: now);
+      }
+      if (!_disposed) {
+        _recompute();
+        _pushEngineEta();
+        notifyListeners();
+      }
+    } catch (_) {
+      // Learning must never take the dashboard down.
+    } finally {
+      _learningSyncing = false;
+      if (_learningQueued && !_disposed) {
+        _learningQueued = false;
+        unawaited(_syncLearning());
+      }
+    }
+  }
+
+  Future<void> _ingestPage(List<TelemetrySample> page) async {
+    engine.processSamples(page);
+    _engineDirty = true;
+    await _flushEngineOutboxes();
+  }
+
+  Future<void> _flushEngineOutboxes() async {
+    final fc = engine.takeForecastOutbox();
+    if (fc.isNotEmpty) {
+      try {
+        final ids = await bridge.saveForecasts(fc.map((e) => e.toDbJson()).toList());
+        engine.bindForecastIds(fc, ids);
+      } catch (_) {}
+    }
+    final resolutions = engine.takeResolutionOutbox();
+    final updates = resolutions.where((r) => r.forecast.dbId > 0).map((r) => r.toDbJson()).toList();
+    if (updates.isNotEmpty) {
+      try {
+        await bridge.resolveForecasts(updates);
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _reloadLearningViews({required int now}) async {
+    try {
+      learningStats = await bridge.getLearningStats();
+      appLabels = await bridge.getApps();
+      usageSessions = await bridge.getUsageSessions(fromTs: now - 31 * 86400000, limit: 20000);
+      recentForecasts = await bridge.getForecasts(limit: 120);
+    } catch (_) {}
+  }
+
+  /// Shares the learned forecast with the native monitor so the ongoing
+  /// notification and widgets use it while the UI is closed.
+  void _pushEngineEta() {
+    var json = '';
+    final p = prediction;
+    final lf = learnedForecast;
+    if (predictionSource == 'learned' && p != null && lf != null && lf.ready) {
+      json = jsonEncode({
+        'ts': snapshot.timestampMs,
+        'level': snapshot.percent,
+        'status': snapshot.status,
+        'plugged': snapshot.plugged,
+        'atMs': p.predictedAtMs,
+        'charged': p.charged,
+      });
+    }
+    if (json == _lastEtaJson) return;
+    _lastEtaJson = json;
+    unawaited(bridge.setEngineEta(json).catchError((_) {}));
+  }
+
+  /// Pull-to-refresh of the Brain tab: re-reads permission, telemetry, usage.
+  Future<void> refreshLearning() async {
+    try {
+      await _loadSystemState();
+      await _syncLearning(forceViews: true);
+    } catch (_) {}
+  }
+
+  /// Erases every recorded telemetry row, usage session, forecast and the
+  /// trained model. Settings, history logs and alarms are untouched.
+  Future<void> clearLearningData() async {
+    _clearingLearning = true;
+    try {
+      // Let any in-flight sync finish before wiping, so it cannot resurrect
+      // old telemetry or write a stale model afterwards.
+      var guard = 0;
+      while (_learningSyncing && guard < 100) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        guard++;
+      }
+      try {
+        await bridge.clearLearningData();
+      } catch (_) {}
+      engine = LearningEngine();
+      recentForecasts = [];
+      _lastEtaJson = 'reset';
+      try {
+        await bridge.setEngineEta('');
+      } catch (_) {}
+      _engineDirty = false;
+      _learningQueued = false;
+      _clearingLearning = false;
+      await _syncLearning(forceViews: true);
+      if (!_disposed) {
+        _recompute();
+        notifyListeners();
+      }
+    } finally {
+      _clearingLearning = false;
+    }
+  }
+
+  Future<String> exportLearningCsv() async {
+    try {
+      return await bridge.exportLearningCsv();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<void> openUsageAccessSettings() async {
+    try {
+      await bridge.openUsageAccessSettings();
+    } catch (_) {}
   }
 
   /// Pull-to-refresh / app-resume refresh.
@@ -139,7 +363,9 @@ class AppController extends ChangeNotifier {
       final ev = await bridge.getLastAlarmEvent();
       if (ev != null && ev.tsMs > _dismissedEventTs) alarmEvent = ev;
       await _loadSystemState();
+      await _syncLearning(forceViews: true);
       _recompute();
+      _pushEngineEta();
       notifyListeners();
     } catch (_) {}
   }

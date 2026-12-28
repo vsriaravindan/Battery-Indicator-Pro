@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'models.dart';
 import 'platform.dart';
+import 'telemetry.dart';
 
 /// In-memory bridge used by unit, widget and controller tests. It mimics the
 /// native monitor closely enough to exercise every app flow without Android.
@@ -34,6 +35,18 @@ class FakeBatteryBridge implements BatteryBridge {
   bool pinWidgetSupported = true;
   int _nextId = 1;
   int _nextLogId = 1;
+  int _nextTelemetryId = 1;
+  int _nextUsageId = 1;
+  int _nextForecastId = 1;
+  bool usageAccess = false;
+  String engineState = '';
+  String? lastEngineEta;
+  int engineEtaCalls = 0;
+  int stateWrites = 0;
+  final List<TelemetrySample> telemetry = [];
+  final List<UsageSessionRow> usageSessions = [];
+  final Map<String, String> apps = {};
+  final List<ForecastRow> forecasts = [];
   int clockMs = 1800000000000;
   final StreamController<BatterySnapshot> _controller =
       StreamController<BatterySnapshot>.broadcast();
@@ -346,6 +359,213 @@ class FakeBatteryBridge implements BatteryBridge {
   @override
   Future<void> log(String message) async {
     logLines.add(message);
+  }
+
+  // ------------------------------------------------------- learning engine
+
+  @override
+  Future<bool> hasUsageAccess() async => usageAccess;
+
+  @override
+  Future<void> openUsageAccessSettings() async {
+    calls.add('openUsageAccessSettings');
+  }
+
+  /// Adds telemetry rows, assigning ids in chronological order when omitted.
+  void seedTelemetry(List<TelemetrySample> rows) {
+    final sorted = [...rows]..sort((a, b) => a.ts.compareTo(b.ts));
+    for (final r in sorted) {
+      // The real database assigns row ids itself; mirror that so a second
+      // batch never reuses an id from an earlier one.
+      final id = _nextTelemetryId++;
+      telemetry.add(TelemetrySample(
+        id: id,
+        ts: r.ts,
+        level: r.level,
+        status: r.status,
+        plugged: r.plugged,
+        tempC: r.tempC,
+        voltageMv: r.voltageMv,
+        currentMa: r.currentMa,
+        chargeMah: r.chargeMah,
+        screenOn: r.screenOn,
+        fg: r.fg,
+        saver: r.saver,
+        brightness: r.brightness,
+        net: r.net,
+        doze: r.doze,
+        boot: r.boot,
+      ));
+    }
+    telemetry.sort((a, b) => a.ts.compareTo(b.ts));
+  }
+
+  void seedUsage(List<UsageSessionRow> rows) {
+    for (final r in rows) {
+      final id = r.id > 0 ? r.id : _nextUsageId;
+      if (id >= _nextUsageId) _nextUsageId = id + 1;
+      usageSessions.add(UsageSessionRow(id: id, pkg: r.pkg, startTs: r.startTs, endTs: r.endTs));
+    }
+  }
+
+  void seedApps(Map<String, String> labels) {
+    apps.addAll(labels);
+  }
+
+  @override
+  Future<List<TelemetrySample>> getTelemetry({int sinceId = 0, int fromTs = 0, int limit = 5000}) async {
+    calls.add('getTelemetry');
+    final out = <TelemetrySample>[];
+    final sorted = [...telemetry]..sort((a, b) => a.id.compareTo(b.id));
+    for (final s in sorted) {
+      if (fromTs > 0) {
+        if (s.ts < fromTs) continue;
+      } else if (s.id <= sinceId) {
+        continue;
+      }
+      out.add(s);
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  @override
+  Future<List<UsageSessionRow>> getUsageSessions({int fromTs = 0, int limit = 20000}) async {
+    calls.add('getUsageSessions');
+    final out = usageSessions.where((s) => fromTs <= 0 || s.endTs >= fromTs).toList()
+      ..sort((a, b) => a.startTs.compareTo(b.startTs));
+    return out.take(limit).toList();
+  }
+
+  @override
+  Future<Map<String, String>> getApps() async {
+    calls.add('getApps');
+    return Map<String, String>.from(apps);
+  }
+
+  @override
+  Future<LearningStats> getLearningStats() async {
+    final sorted = [...telemetry]..sort((a, b) => a.ts.compareTo(b.ts));
+    return LearningStats(
+      telemetry: telemetry.length,
+      usage: usageSessions.length,
+      apps: apps.length,
+      forecasts: forecasts.length,
+      firstTs: sorted.isEmpty ? 0 : sorted.first.ts,
+      lastTs: sorted.isEmpty ? 0 : sorted.last.ts,
+    );
+  }
+
+  @override
+  Future<void> clearLearningData() async {
+    calls.add('clearLearningData');
+    telemetry.clear();
+    usageSessions.clear();
+    forecasts.clear();
+    apps.clear();
+    engineState = '';
+  }
+
+  @override
+  Future<String> readEngineState() async {
+    calls.add('readEngineState');
+    return engineState;
+  }
+
+  @override
+  Future<void> writeEngineState(String state) async {
+    engineState = state;
+    stateWrites++;
+  }
+
+  @override
+  Future<List<int>> saveForecasts(List<Map<String, dynamic>> items) async {
+    calls.add('saveForecasts');
+    final ids = <int>[];
+    for (final m in items) {
+      final id = _nextForecastId++;
+      ids.add(id);
+      forecasts.add(ForecastRow.fromJson({
+        ...m,
+        'id': id,
+        'resolvedTs': null,
+        'actualMs': null,
+        'errorMs': null,
+        'covered': null,
+        'outcome': null,
+      }));
+    }
+    return ids;
+  }
+
+  @override
+  Future<void> resolveForecasts(List<Map<String, dynamic>> updates) async {
+    calls.add('resolveForecasts');
+    for (final u in updates) {
+      final id = (u['id'] as num?)?.toInt() ?? 0;
+      final idx = forecasts.indexWhere((f) => f.id == id);
+      if (idx < 0) continue;
+      final f = forecasts[idx];
+      forecasts[idx] = ForecastRow(
+        id: f.id,
+        ts: f.ts,
+        kind: f.kind,
+        level: f.level,
+        fg: f.fg,
+        screenOn: f.screenOn,
+        predMs: f.predMs,
+        loMs: f.loMs,
+        hiMs: f.hiMs,
+        rate: f.rate,
+        resolvedTs: (u['resolvedTs'] as num?)?.toInt(),
+        actualMs: (u['actualMs'] as num?)?.toInt(),
+        errorMs: (u['errorMs'] as num?)?.toInt(),
+        covered: u['covered'] is bool ? u['covered'] as bool : null,
+        outcome: u['outcome']?.toString(),
+      );
+    }
+  }
+
+  @override
+  Future<List<ForecastRow>> getForecasts({int limit = 200}) async {
+    calls.add('getForecasts');
+    final sorted = [...forecasts]..sort((a, b) => b.ts.compareTo(a.ts));
+    return sorted.take(limit).toList();
+  }
+
+  @override
+  Future<void> setEngineEta(String json) async {
+    lastEngineEta = json;
+    engineEtaCalls++;
+  }
+
+  @override
+  Future<String> exportLearningCsv() async {
+    calls.add('exportLearningCsv');
+    final b = StringBuffer('id,ts,level,status,plugged,screen,foreground_app\n');
+    for (final s in telemetry) {
+      b.writeln('${s.id},${s.ts},${s.level},${s.status},${s.plugged},${s.screenOn ? 1 : 0},${s.fg ?? ''}');
+    }
+    sharedFiles['batterybot-brain.csv'] = b.toString();
+    return '/fake/exports/batterybot-brain.csv';
+  }
+
+  @override
+  Future<void> importLearningData(Map<String, dynamic> data) async {
+    calls.add('importLearningData');
+    final t = (data['telemetry'] as List?) ?? const [];
+    seedTelemetry(t.map((e) => TelemetrySample.fromJson(Map<String, dynamic>.from(e as Map))).toList());
+    final u = (data['usage'] as List?) ?? const [];
+    seedUsage(u.map((e) => UsageSessionRow.fromJson(Map<String, dynamic>.from(e as Map))).toList());
+    final a = data['apps'];
+    if (a is Map) {
+      apps.addAll(a.map((k, v) => MapEntry(k.toString(), v.toString())));
+    } else if (a is List) {
+      for (final e in a) {
+        final m = Map<String, dynamic>.from(e as Map);
+        apps[(m['pkg'] ?? '').toString()] = (m['label'] ?? '').toString();
+      }
+    }
   }
 
   @override

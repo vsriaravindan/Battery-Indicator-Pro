@@ -57,7 +57,8 @@ data class LogRow(
 }
 
 /**
- * On-device storage for the battery history log and alarms. Both the
+ * On-device storage for the battery history log, alarms, the learning
+ * telemetry stream, app usage sessions and forecast scoring. Both the
  * background monitor and the UI (through MethodChannel calls) use this single
  * synchronized helper, so the database schema has one owner.
  */
@@ -65,9 +66,18 @@ class AppDatabase private constructor(context: Context) :
     SQLiteOpenHelper(context.applicationContext, DB_NAME, null, DB_VERSION) {
 
     override fun onCreate(db: SQLiteDatabase) {
+        createBaseTables(db)
+        createLearningTables(db)
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) createLearningTables(db)
+    }
+
+    private fun createBaseTables(db: SQLiteDatabase) {
         db.execSQL(
             """
-            CREATE TABLE logs (
+            CREATE TABLE IF NOT EXISTS logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 ts INTEGER NOT NULL,
                 level INTEGER NOT NULL,
@@ -80,10 +90,10 @@ class AppDatabase private constructor(context: Context) :
             )
             """.trimIndent()
         )
-        db.execSQL("CREATE INDEX idx_logs_ts ON logs(ts)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_logs_ts ON logs(ts)")
         db.execSQL(
             """
-            CREATE TABLE alarms (
+            CREATE TABLE IF NOT EXISTS alarms (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 enabled INTEGER NOT NULL DEFAULT 1,
                 type TEXT NOT NULL,
@@ -98,8 +108,72 @@ class AppDatabase private constructor(context: Context) :
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Version 1 is the first schema shipped with the rebuilt app.
+    private fun createLearningTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS telemetry (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts INTEGER NOT NULL,
+                level INTEGER NOT NULL,
+                status INTEGER NOT NULL,
+                plugged INTEGER NOT NULL,
+                temp REAL NOT NULL,
+                voltage INTEGER NOT NULL,
+                current INTEGER,
+                charge REAL,
+                screen INTEGER NOT NULL,
+                fg TEXT,
+                saver INTEGER NOT NULL,
+                brightness INTEGER NOT NULL,
+                net TEXT NOT NULL,
+                doze INTEGER NOT NULL,
+                boot INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_telemetry_ts ON telemetry(ts)")
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS usage_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                pkg TEXT NOT NULL,
+                start_ts INTEGER NOT NULL,
+                end_ts INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_usage_start ON usage_sessions(start_ts)")
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS apps (
+                pkg TEXT PRIMARY KEY,
+                label TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS forecasts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                level INTEGER NOT NULL,
+                fg TEXT,
+                screen INTEGER NOT NULL,
+                pred_ms INTEGER NOT NULL,
+                lo_ms INTEGER NOT NULL,
+                hi_ms INTEGER NOT NULL,
+                rate REAL NOT NULL,
+                resolved_ts INTEGER,
+                actual_ms INTEGER,
+                error_ms INTEGER,
+                covered INTEGER,
+                outcome TEXT
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_forecasts_ts ON forecasts(ts)")
     }
 
     // ------------------------------------------------------------------ logs
@@ -235,9 +309,286 @@ class AppDatabase private constructor(context: Context) :
         lastTriggered = c.getLong(c.getColumnIndexOrThrow("last_triggered")),
     )
 
+    // ------------------------------------------------------------- telemetry
+
+    private fun telemetryValues(o: JSONObject): ContentValues = ContentValues().apply {
+        put("ts", o.optLong("ts", 0L))
+        put("level", o.optInt("level", 0))
+        put("status", o.optInt("status", 1))
+        put("plugged", o.optInt("plugged", 0))
+        put("temp", o.optDouble("temp", 0.0))
+        put("voltage", o.optInt("voltage", 0))
+        if (o.isNull("current")) putNull("current") else put("current", o.optInt("current", 0))
+        if (o.isNull("charge")) putNull("charge") else put("charge", o.optDouble("charge", 0.0))
+        put("screen", if (o.optBoolean("screen", false)) 1 else 0)
+        if (o.isNull("fg")) putNull("fg") else put("fg", o.optString("fg", ""))
+        put("saver", if (o.optBoolean("saver", false)) 1 else 0)
+        put("brightness", o.optInt("brightness", -1))
+        put("net", o.optString("net", "none"))
+        put("doze", if (o.optBoolean("doze", false)) 1 else 0)
+        put("boot", o.optLong("boot", 0L))
+    }
+
+    @Synchronized
+    fun insertTelemetry(o: JSONObject): Long {
+        return writableDatabase.insert("telemetry", null, telemetryValues(o))
+    }
+
+    @Synchronized
+    fun exportTelemetryCsv(): String {
+        val sb = StringBuilder("id,ts,iso_time,level,status,plugged,temp_c,voltage_mv,current_ma,charge_mah,screen,foreground_app,battery_saver,brightness,network,doze\n")
+        val c = readableDatabase.query("telemetry", null, null, null, null, null, "ts ASC, id ASC")
+        val iso = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", java.util.Locale.US)
+        c.use {
+            while (it.moveToNext()) {
+                val ts = it.getLong(it.getColumnIndexOrThrow("ts"))
+                fun s(col: String): String = if (it.isNull(it.getColumnIndexOrThrow(col))) "" else it.getString(it.getColumnIndexOrThrow(col))
+                sb.append(it.getLong(it.getColumnIndexOrThrow("id"))).append(',')
+                sb.append(ts).append(',')
+                sb.append(iso.format(java.util.Date(ts))).append(',')
+                sb.append(it.getInt(it.getColumnIndexOrThrow("level"))).append(',')
+                sb.append(it.getInt(it.getColumnIndexOrThrow("status"))).append(',')
+                sb.append(it.getInt(it.getColumnIndexOrThrow("plugged"))).append(',')
+                sb.append(it.getDouble(it.getColumnIndexOrThrow("temp"))).append(',')
+                sb.append(it.getInt(it.getColumnIndexOrThrow("voltage"))).append(',')
+                sb.append(s("current")).append(',')
+                sb.append(s("charge")).append(',')
+                sb.append(it.getInt(it.getColumnIndexOrThrow("screen"))).append(',')
+                sb.append(csvCell(s("fg"))).append(',')
+                sb.append(it.getInt(it.getColumnIndexOrThrow("saver"))).append(',')
+                sb.append(it.getInt(it.getColumnIndexOrThrow("brightness"))).append(',')
+                sb.append(s("net")).append(',')
+                sb.append(it.getInt(it.getColumnIndexOrThrow("doze"))).append('\n')
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun csvCell(v: String): String {
+        if (v.isEmpty()) return ""
+        return if (v.any { it == ',' || it == '"' || it == '\n' }) "\"" + v.replace("\"", "\"\"") + "\"" else v
+    }
+
+    @Synchronized
+    fun telemetryPage(sinceId: Long, fromTs: Long, limit: Int): JSONArray {
+        val arr = JSONArray()
+        val lim = limit.coerceIn(1, 5000)
+        val c = if (fromTs > 0L) {
+            readableDatabase.query(
+                "telemetry", null, "ts >= ?", arrayOf(fromTs.toString()), null, null, "ts ASC, id ASC", lim.toString()
+            )
+        } else {
+            readableDatabase.query(
+                "telemetry", null, "id > ?", arrayOf(sinceId.toString()), null, null, "id ASC", lim.toString()
+            )
+        }
+        c.use {
+            while (it.moveToNext()) {
+                arr.put(JSONObject().apply {
+                    put("id", it.getLong(it.getColumnIndexOrThrow("id")))
+                    put("ts", it.getLong(it.getColumnIndexOrThrow("ts")))
+                    put("level", it.getInt(it.getColumnIndexOrThrow("level")))
+                    put("status", it.getInt(it.getColumnIndexOrThrow("status")))
+                    put("plugged", it.getInt(it.getColumnIndexOrThrow("plugged")))
+                    put("temp", it.getDouble(it.getColumnIndexOrThrow("temp")))
+                    put("voltage", it.getInt(it.getColumnIndexOrThrow("voltage")))
+                    val ci = it.getColumnIndexOrThrow("current")
+                    put("current", if (it.isNull(ci)) JSONObject.NULL else it.getInt(ci))
+                    val ch = it.getColumnIndexOrThrow("charge")
+                    put("charge", if (it.isNull(ch)) JSONObject.NULL else it.getDouble(ch))
+                    put("screen", it.getInt(it.getColumnIndexOrThrow("screen")) == 1)
+                    val fi = it.getColumnIndexOrThrow("fg")
+                    put("fg", if (it.isNull(fi)) JSONObject.NULL else it.getString(fi))
+                    put("saver", it.getInt(it.getColumnIndexOrThrow("saver")) == 1)
+                    put("brightness", it.getInt(it.getColumnIndexOrThrow("brightness")))
+                    put("net", it.getString(it.getColumnIndexOrThrow("net")))
+                    put("doze", it.getInt(it.getColumnIndexOrThrow("doze")) == 1)
+                    put("boot", it.getLong(it.getColumnIndexOrThrow("boot")))
+                })
+            }
+        }
+        return arr
+    }
+
+    // ---------------------------------------------------------- usage & apps
+
+    @Synchronized
+    fun insertUsageSession(pkg: String, start: Long, end: Long): Long {
+        val v = ContentValues().apply {
+            put("pkg", pkg)
+            put("start_ts", start)
+            put("end_ts", end)
+        }
+        return writableDatabase.insert("usage_sessions", null, v)
+    }
+
+    @Synchronized
+    fun updateUsageSessionEnd(id: Long, end: Long) {
+        val v = ContentValues().apply { put("end_ts", end) }
+        writableDatabase.update("usage_sessions", v, "id = ?", arrayOf(id.toString()))
+    }
+
+    @Synchronized
+    fun usageSessions(fromTs: Long, limit: Int): JSONArray {
+        val arr = JSONArray()
+        val lim = limit.coerceIn(1, 20000)
+        val c = if (fromTs > 0L) {
+            readableDatabase.query(
+                "usage_sessions", null, "end_ts >= ?", arrayOf(fromTs.toString()), null, null, "start_ts ASC, id ASC", lim.toString()
+            )
+        } else {
+            readableDatabase.query("usage_sessions", null, null, null, null, null, "start_ts ASC, id ASC", lim.toString())
+        }
+        c.use {
+            while (it.moveToNext()) {
+                arr.put(JSONObject().apply {
+                    put("id", it.getLong(it.getColumnIndexOrThrow("id")))
+                    put("pkg", it.getString(it.getColumnIndexOrThrow("pkg")))
+                    put("start", it.getLong(it.getColumnIndexOrThrow("start_ts")))
+                    put("end", it.getLong(it.getColumnIndexOrThrow("end_ts")))
+                })
+            }
+        }
+        return arr
+    }
+
+    @Synchronized
+    fun upsertApp(pkg: String, label: String, now: Long) {
+        val v = ContentValues().apply {
+            put("pkg", pkg)
+            put("label", label)
+            put("updated_at", now)
+        }
+        writableDatabase.insertWithOnConflict("apps", null, v, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    @Synchronized
+    fun apps(): JSONArray {
+        val arr = JSONArray()
+        val c = readableDatabase.query("apps", null, null, null, null, null, "label COLLATE NOCASE ASC")
+        c.use {
+            while (it.moveToNext()) {
+                arr.put(JSONObject().apply {
+                    put("pkg", it.getString(it.getColumnIndexOrThrow("pkg")))
+                    put("label", it.getString(it.getColumnIndexOrThrow("label")))
+                })
+            }
+        }
+        return arr
+    }
+
+    // ------------------------------------------------------------- forecasts
+
+    @Synchronized
+    fun saveForecasts(arr: JSONArray): JSONArray {
+        val ids = JSONArray()
+        val db = writableDatabase
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val v = ContentValues().apply {
+                put("ts", o.optLong("ts", 0L))
+                put("kind", o.optString("kind", "on"))
+                put("level", o.optInt("level", 0))
+                if (o.isNull("fg")) putNull("fg") else put("fg", o.optString("fg", ""))
+                put("screen", if (o.optBoolean("screen", true)) 1 else 0)
+                put("pred_ms", o.optLong("predMs", 0L))
+                put("lo_ms", o.optLong("loMs", 0L))
+                put("hi_ms", o.optLong("hiMs", 0L))
+                put("rate", o.optDouble("rate", 0.0))
+            }
+            ids.put(db.insert("forecasts", null, v))
+        }
+        return ids
+    }
+
+    @Synchronized
+    fun resolveForecasts(arr: JSONArray) {
+        val db = writableDatabase
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val v = ContentValues().apply {
+                put("resolved_ts", o.optLong("resolvedTs", 0L))
+                if (o.isNull("actualMs")) putNull("actual_ms") else put("actual_ms", o.optLong("actualMs", 0L))
+                if (o.isNull("errorMs")) putNull("error_ms") else put("error_ms", o.optLong("errorMs", 0L))
+                if (o.isNull("covered")) putNull("covered") else put("covered", if (o.optBoolean("covered", false)) 1 else 0)
+                put("outcome", o.optString("outcome", "resolved"))
+            }
+            db.update("forecasts", v, "id = ?", arrayOf(o.optLong("id", 0L).toString()))
+        }
+    }
+
+    @Synchronized
+    fun forecasts(limit: Int): JSONArray {
+        val arr = JSONArray()
+        val c = readableDatabase.query("forecasts", null, null, null, null, null, "ts DESC, id DESC", limit.coerceIn(1, 2000).toString())
+        c.use {
+            while (it.moveToNext()) {
+                arr.put(JSONObject().apply {
+                    put("id", it.getLong(it.getColumnIndexOrThrow("id")))
+                    put("ts", it.getLong(it.getColumnIndexOrThrow("ts")))
+                    put("kind", it.getString(it.getColumnIndexOrThrow("kind")))
+                    put("level", it.getInt(it.getColumnIndexOrThrow("level")))
+                    val fi = it.getColumnIndexOrThrow("fg")
+                    put("fg", if (it.isNull(fi)) JSONObject.NULL else it.getString(fi))
+                    put("screen", it.getInt(it.getColumnIndexOrThrow("screen")) == 1)
+                    put("predMs", it.getLong(it.getColumnIndexOrThrow("pred_ms")))
+                    put("loMs", it.getLong(it.getColumnIndexOrThrow("lo_ms")))
+                    put("hiMs", it.getLong(it.getColumnIndexOrThrow("hi_ms")))
+                    put("rate", it.getDouble(it.getColumnIndexOrThrow("rate")))
+                    val ri = it.getColumnIndexOrThrow("resolved_ts")
+                    put("resolvedTs", if (it.isNull(ri)) JSONObject.NULL else it.getLong(ri))
+                    val ai = it.getColumnIndexOrThrow("actual_ms")
+                    put("actualMs", if (it.isNull(ai)) JSONObject.NULL else it.getLong(ai))
+                    val ei = it.getColumnIndexOrThrow("error_ms")
+                    put("errorMs", if (it.isNull(ei)) JSONObject.NULL else it.getLong(ei))
+                    val ci = it.getColumnIndexOrThrow("covered")
+                    put("covered", if (it.isNull(ci)) JSONObject.NULL else it.getInt(ci) == 1)
+                    val oi = it.getColumnIndexOrThrow("outcome")
+                    put("outcome", if (it.isNull(oi)) JSONObject.NULL else it.getString(oi))
+                })
+            }
+        }
+        return arr
+    }
+
+    // ------------------------------------------------------------- learning
+
+    @Synchronized
+    fun learningStats(): JSONObject {
+        fun count(table: String): Long {
+            val c = readableDatabase.rawQuery("SELECT COUNT(*) FROM $table", null)
+            c.use { return if (it.moveToFirst()) it.getLong(0) else 0L }
+        }
+        fun minMax(): Pair<Long, Long> {
+            val c = readableDatabase.rawQuery("SELECT MIN(ts), MAX(ts) FROM telemetry", null)
+            c.use {
+                if (it.moveToFirst() && !it.isNull(0)) return Pair(it.getLong(0), it.getLong(1))
+            }
+            return Pair(0L, 0L)
+        }
+        val (first, last) = minMax()
+        return JSONObject().apply {
+            put("telemetry", count("telemetry"))
+            put("usage", count("usage_sessions"))
+            put("apps", count("apps"))
+            put("forecasts", count("forecasts"))
+            put("firstTs", first)
+            put("lastTs", last)
+        }
+    }
+
+    @Synchronized
+    fun clearLearningData() {
+        val db = writableDatabase
+        db.delete("telemetry", null, null)
+        db.delete("usage_sessions", null, null)
+        db.delete("forecasts", null, null)
+        db.delete("apps", null, null)
+    }
+
     companion object {
         private const val DB_NAME = "batterybot.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
 
         @Volatile
         private var instance: AppDatabase? = null

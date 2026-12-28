@@ -1,5 +1,64 @@
 # Changelog
 
+## 14.0.0 — BatteryBrain
+
+On-device learning engine that predicts remaining battery time from how this
+phone is actually used. No account, network or cloud — everything runs on the
+phone.
+
+### New
+
+- **BatteryBrain tab** with a learned forecast: time left (or time to full),
+  an 80% likely range, a confidence label and what the phone is doing right now
+  (screen on with which app, or standby).
+- **Telemetry recorder** in the background monitor: one lightweight sample
+  every 30 s with the screen on and every 2 min with it off — level, current,
+  temperature, screen state, brightness, network, battery saver, doze and the
+  foreground app. Triggered immediately on screen on/off.
+- **App usage learning** through Android's usage access (the same source
+  Digital Wellbeing uses): foreground sessions, per-app screen time for today /
+  7 days / 30 days, and an estimated drain rate per app while it is in front.
+- **Hybrid prediction engine** (pure Dart, unit-tested):
+  - screen-on model: Bayesian recursive least squares with exponential
+    forgetting over baseline, brightness, battery saver, charge level,
+    temperature and per-app effects (up to 32 apps with hierarchical shrinkage
+    and slot eviction);
+  - screen-off model: learned standby drain;
+  - per-plug charging curve across five level bands (AC, USB, wireless, other);
+  - robust Huber weighting, outlier and out-of-order rejection, reboot/gap
+    detection.
+- **Honest uncertainty**: adaptive 80% interval from conformal residual
+  scoring plus the model's own predictive variance, so it starts wide and
+  tightens as the engine learns.
+- **Self-scoring forecasts**: every learned forecast is stored in SQLite and
+  scored against the battery's real drop about 15–20 minutes later. The
+  Accuracy card shows median error, range hit rate, scored count, a 14-day
+  daily error chart, week-over-week trend and the latest forecast outcomes.
+- **Why this estimate**: additive breakdown of the predicted drain rate (or
+  charge taper) in %/h, plus a "put it down now" idle estimate when the screen
+  is on.
+- **Charging card**: learned time bands per plug type with `Learned` / `Default`
+  badges.
+- **Forever data**: raw learning telemetry is never auto-deleted; the battery
+  log retention default is now Forever (older entries prune only if you choose
+  a limit). Export telemetry CSV, clear learning data independently from
+  history, alarms and settings.
+- **Notification and widgets** use the learned ETA while it is fresh, even
+  when the app UI is closed.
+
+### Under the hood
+
+- SQLite schema v2 adds `telemetry`, `usage_sessions`, `apps` and `forecasts`
+  tables (automatic migration from v1).
+- New native pieces: `Telemetry.kt` (sampler + usage-event sync), monitor
+  telemetry ticker, screen on/off boundary capture, new method-channel
+  endpoints, `PACKAGE_USAGE_STATS` special access and `ACCESS_NETWORK_STATE`.
+- New Dart core: `telemetry.dart`, `learning_engine.dart`, `brain.dart`;
+  controller syncs telemetry incrementally and persists engine state as JSON in
+  app storage.
+- 83 unit, controller and widget tests plus the emulator flow extended with
+  the Brain tab and live telemetry checks.
+
 ## 13.0.0 — rebuild
 
 A ground-up rebuild of BatteryBot Pro in Flutter with a native Android

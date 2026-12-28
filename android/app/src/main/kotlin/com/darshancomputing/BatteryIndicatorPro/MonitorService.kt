@@ -23,8 +23,11 @@ import org.json.JSONObject
 class MonitorService : Service() {
     private lateinit var settings: SettingsStore
     private lateinit var db: AppDatabase
+    private lateinit var recorder: TelemetryRecorder
     private val handler = Handler(Looper.getMainLooper())
     private var receiverRegistered = false
+    private var screenReceiverRegistered = false
+    private var telemetryScheduled = false
     private var lastSnapshot: BatterySnapshot? = null
     private var lastLoggedKey: String? = null
 
@@ -46,15 +49,70 @@ class MonitorService : Service() {
         }
     }
 
+    /** Samples battery + context for the learning engine at the adaptive cadence. */
+    private val telemetryTick = object : Runnable {
+        override fun run() {
+            try {
+                recorder.sample()
+            } catch (_: Exception) {
+            }
+            scheduleTelemetry(telemetryIntervalMs())
+        }
+    }
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val action = intent.action
+            if (action == Intent.ACTION_SCREEN_ON || action == Intent.ACTION_SCREEN_OFF) {
+                // Capture the boundary right away, then continue at the new cadence.
+                try {
+                    recorder.sample()
+                } catch (_: Exception) {
+                }
+                scheduleTelemetry(telemetryIntervalMs())
+            }
+        }
+    }
+
+    private fun telemetryIntervalMs(): Long {
+        val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        return if (pm.isInteractive) 30_000L else 120_000L
+    }
+
+    private fun scheduleTelemetry(delayMs: Long) {
+        handler.removeCallbacks(telemetryTick)
+        handler.postDelayed(telemetryTick, delayMs)
+        telemetryScheduled = true
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         settings = SettingsStore(this)
         db = AppDatabase.get(this)
+        recorder = TelemetryRecorder(this, db, settings)
         AppNotifications.ensureChannels(this)
         registerBatteryReceiver()
+        registerScreenReceiver()
         lastLoggedKey = null
+    }
+
+    private fun registerScreenReceiver() {
+        if (screenReceiverRegistered) return
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                screenReceiver,
+                IntentFilter().apply {
+                    addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                },
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            screenReceiverRegistered = true
+        } catch (_: Exception) {
+        }
     }
 
     private fun registerBatteryReceiver() {
@@ -106,6 +164,9 @@ class MonitorService : Service() {
         if (action == ACTION_REFRESH || action == ACTION_START) {
             handler.removeCallbacks(minuteTick)
             handler.postDelayed(minuteTick, 60_000L)
+            scheduleTelemetry(telemetryIntervalMs())
+        } else if (!telemetryScheduled) {
+            scheduleTelemetry(telemetryIntervalMs())
         }
         return START_STICKY
     }
@@ -143,12 +204,11 @@ class MonitorService : Service() {
             if (changed && key != lastLoggedKey) {
                 lastLoggedKey = key
                 db.insertLog(snap)
-                db.trimLogs(8000)
                 if (prev != null && !prev.charging && snap.charging) pruneOldLogs(snap)
             }
         }
 
-        val est = estimate(snap)
+        val est = engineEta(snap, now) ?: estimate(snap)
         val etaText = formatEtaLine(snap, est)
         settings.putString(SettingsStore.RT_ETA, etaText ?: "")
         settings.putString(SettingsStore.RT_ETA_UNTIL, if (est.charged) "charged" else if (est.ms != null) "drained" else "")
@@ -175,6 +235,32 @@ class MonitorService : Service() {
     // ------------------------------------------------------------- estimates
 
     private data class Eta(val ms: Long?, val charged: Boolean)
+
+    /**
+     * Picks up the forecast produced by the on-device learning engine (pushed
+     * by the UI through setEngineEta). It is only trusted while it still
+     * matches the current level, status and plug.
+     */
+    private fun engineEta(snap: BatterySnapshot, now: Long): Eta? {
+        val raw = settings.getString(SettingsStore.RT_ENGINE_ETA, null)
+        if (raw.isNullOrEmpty()) return null
+        return try {
+            val o = JSONObject(raw)
+            val ts = o.optLong("ts", 0L)
+            if (ts <= 0L || now - ts > 20 * 60_000L || now < ts - 120_000L) return null
+            if (o.optInt("level", -1) != snap.percent) return null
+            if (o.optInt("status", -1) != snap.status) return null
+            if (o.optInt("plugged", -1) != snap.plugged) return null
+            val charged = o.optBoolean("charged", false)
+            val atMs = o.optLong("atMs", 0L)
+            val remaining = atMs - now
+            if (!charged && remaining <= 0L) return null
+            if (charged && remaining < -2 * 60_000L) return null
+            Eta(if (charged) maxOf(remaining, 0L) else remaining, charged)
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     private fun estimate(snap: BatterySnapshot): Eta {
         val now = System.currentTimeMillis()
@@ -306,7 +392,9 @@ class MonitorService : Service() {
     }
 
     private fun pruneOldLogs(snap: BatterySnapshot) {
-        val days = settings.getInt(SettingsStore.KEY_MAX_LOG_AGE_DAYS, 28).coerceAtLeast(1)
+        // 0 means "keep forever" — the default for the rebuilt app.
+        val days = settings.getInt(SettingsStore.KEY_MAX_LOG_AGE_DAYS, 0)
+        if (days <= 0) return
         val cutoff = System.currentTimeMillis() - days * 24L * 3600_000L
         try {
             db.pruneLogsOlderThan(cutoff)
@@ -316,6 +404,7 @@ class MonitorService : Service() {
 
     private fun shutdown() {
         handler.removeCallbacks(minuteTick)
+        handler.removeCallbacks(telemetryTick)
         AlarmEngine.stopAll(this)
         settings.putBoolean(SettingsStore.RT_SERVICE_RUNNING, false)
         try {
@@ -338,6 +427,14 @@ class MonitorService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(minuteTick)
+        handler.removeCallbacks(telemetryTick)
+        if (screenReceiverRegistered) {
+            try {
+                unregisterReceiver(screenReceiver)
+            } catch (_: Exception) {
+            }
+            screenReceiverRegistered = false
+        }
         unregisterReceiver()
         settings.putBoolean(SettingsStore.RT_SERVICE_RUNNING, false)
         super.onDestroy()

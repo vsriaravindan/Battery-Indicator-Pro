@@ -3,9 +3,11 @@
 ![CI](../../actions/workflows/android-e2e.yml/badge.svg)
 
 BatteryBot Pro is a battery monitor for Android: a live dashboard, history
-insights, threshold alarms, a configurable ongoing notification and two home
-screen widgets — all backed by a small foreground monitor that keeps working
-when the app is closed.
+insights, threshold alarms, a configurable ongoing notification, two home
+screen widgets and **BatteryBrain** — an on-device learning engine that
+predicts remaining battery time from how this phone is actually used. All of
+it is backed by a small foreground monitor that keeps working when the app is
+closed.
 
 This repository contains a ground-up rebuild of the app in Flutter with a
 native Kotlin monitor, keeping the features people rely on and adding more.
@@ -33,9 +35,54 @@ Prebuilt release APK (51.0 MB, debug-signed, minSdk 26):
   current and power (voltage × current), plus charge counter when the device
   reports it
 
+**Brain** — forecasts that learn (new in 14.0.0)
+
+- **Learned forecast**: time left (or time to full) with an **80% likely
+  range**, a confidence label and the context behind it — screen on with the
+  app in front, or standby.
+- **Telemetry recorder** in the background monitor: a lightweight sample every
+  30 s with the screen on and every 2 min with it off (level, current,
+  temperature, screen state, brightness, network, battery saver, doze, foreground
+  app), plus an immediate sample on every screen on/off. Raw samples are kept
+  indefinitely — nothing is auto-deleted.
+- **App usage learning** via Android's usage access (the same data source
+  Digital Wellbeing uses): foreground sessions, screen time for today / 7 days
+  / 30 days and an estimated drain rate per app while it is in front. Apps earn
+  a personal estimate after a few sessions; before that they read "Learning".
+- **On-device engine** (pure Dart, unit-tested):
+  - screen-on model — Bayesian recursive least squares with exponential
+    forgetting over baseline, brightness, battery saver, charge level,
+    temperature and per-app effects (32 app slots with shrinkage toward the
+    typical screen-on drain and least-used slot eviction);
+  - screen-off model — learned standby drain;
+  - charging curve per plug type (AC / USB / wireless / other) across five
+    level bands, blended with sensible priors until enough of your own sessions
+    exist;
+  - robust Huber weighting, outlier rejection, gap/reboot detection and
+    out-of-order filtering.
+- **Honest uncertainty**: every forecast's 80% range is the wider of the
+  adaptive conformal quantile of recent errors and the model's own predictive
+  variance, so ranges start wide and tighten as certainty grows.
+- **Self-scoring**: every learned forecast is saved in SQLite and compared with
+  the battery's real drop about 15–20 minutes later. The Accuracy card shows
+  median error, how often the range was right, scored count, a 14-day daily
+  error chart, week-over-week trend and the latest forecast outcomes.
+- **Why this estimate**: an additive breakdown of the predicted drain rate (or
+  charge taper), plus a "put it down now" idle estimate whenever the screen is
+  on.
+- **The classic estimator stays as the fallback** until the brain has enough
+  windows (about an hour of varied screen-on use and a few screen-off hours);
+  your existing Estimate type setting still controls that fallback.
+- **Notification and widgets** use the learned ETA while it is fresh, even
+  when the app is closed.
+- **Data controls**: export learning telemetry as CSV, or clear learning data
+  (raw telemetry, app usage, scored forecasts and the trained model) without
+  touching settings, alarms or battery history. Everything is computed on the
+  phone; nothing is uploaded.
+
 **History** — what happened over time
 
-- SQLite log written on every level or status change, pruned after a configurable age
+- SQLite log written on every level or status change; kept forever by default (pruning is optional)
 - Level chart with 24 h / 7 d / 30 d / all ranges
 - Charging sessions grouped automatically: gained %, duration and average speed
 - Activity list grouped by day with status, temperature, voltage and power source
@@ -66,7 +113,10 @@ Prebuilt release APK (51.0 MB, debug-signed, minSdk 26):
 **Settings**
 
 - System / light / dark theme, Celsius / Fahrenheit
-- Background monitor toggle, log age, start on boot behaviour
+- Background monitor toggle, battery-log retention (Forever by default),
+  start on boot behaviour
+- Battery brain: usage-access status, learning history size, export learning
+  CSV, clear learning data
 - Default alert style, sound and vibration for new alarms
 - Back up settings and alarms as JSON, restore from a backup
 - Battery-optimization shortcut, system battery usage, app notification settings
@@ -80,9 +130,10 @@ Prebuilt release APK (51.0 MB, debug-signed, minSdk 26):
 
 **Help & privacy**
 
-- Built-in guide covering the dashboard, alarms, notification, history,
-  widgets and keeping alerts reliable
-- No accounts, no ads, no analytics; readings stay on the device
+- Built-in guide covering the dashboard, BatteryBrain, alarms, notification,
+  history, widgets and keeping alerts reliable
+- No accounts, no ads, no analytics; battery readings, learning telemetry and
+  (if you allow usage access) app usage stay on the device
 
 ## Screenshots
 
@@ -155,6 +206,9 @@ lib/
     app_controller.dart     state, snapshot stream, derived insights
     predictor.dart          Dart port of BatteryBot's time estimator
     insights.dart           charging sessions, summaries, status duration
+    telemetry.dart          telemetry samples, usage sessions, forecast rows
+    learning_engine.dart    on-device RLS/conformal learning engine + scoring
+    brain.dart              usage aggregation, accuracy history, charge summary
     format.dart             formatting, CSV, backup/restore
   ui/
     theme.dart              palettes and Material 3 theme for light/dark
@@ -163,6 +217,7 @@ lib/
     dashboard_page.dart     Now tab
     history_page.dart       chart, sessions, activity, CSV
     alarms_page.dart        presets and alarm list
+    brain_page.dart         BatteryBrain tab: forecast, why, apps, accuracy, data
     alarm_editor_page.dart  alarm editor with live preview
     settings_page.dart      grouped settings and notification preview
     help_page.dart          built-in guide
@@ -172,8 +227,9 @@ android/app/src/main/kotlin/com/darshancomputing/BatteryIndicatorPro/
   MainActivity.kt           Flutter host, channel methods, battery stream
   BatterySnapshot.kt        parses Android battery extras + BatteryManager props
   SettingsStore.kt          SharedPreferences config and runtime keys
-  AppDatabase.kt            SQLite: logs + alarms
-  MonitorService.kt         foreground monitor: logging, notification, ETA
+  AppDatabase.kt            SQLite: logs, alarms, telemetry, usage, forecasts
+  Telemetry.kt              telemetry sampler + usage-access event sync
+  MonitorService.kt         foreground monitor: logging, telemetry ticker, notifications, ETA
   AlarmEngine.kt            threshold evaluation, notify / looping alarms
   AppNotifications.kt       channels, pending intents, sound URIs
   NotificationArt.kt        dynamic large icon for the ongoing notification
@@ -189,10 +245,14 @@ writes state through the `MethodChannel` (`batterybot/native`). The foreground
 broadcast independently of the UI: it appends to SQLite, evaluates alarms,
 updates the ongoing notification and repaints the widgets.
 
-**Storage.** Battery history and alarms live in `batterybot.db` (tables `logs`
-and `alarms`). Settings and runtime state live in the `batterybot_prefs`
-SharedPreferences file. Nothing leaves the device unless the user shares an
-export or backup.
+**Storage.** Battery history and alarms live in `batterybot.db` along with the
+learning tables (`telemetry`, `usage_sessions`, `apps`, `forecasts`; schema v2,
+migrated automatically). Settings and runtime state live in the
+`batterybot_prefs` SharedPreferences file, and the trained model state lives in
+`files/engine_state.json` so weeks of learning survive restarts while raw
+telemetry keeps growing in SQLite. Nothing leaves the device unless the user
+shares an export or backup. Clearing learning data resets the model and those
+four tables; uninstalling removes everything.
 
 **Notifications.**
 
@@ -204,8 +264,13 @@ export or backup.
 
 **Permissions.** `POST_NOTIFICATIONS` (requested on first launch, Android 13+),
 `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_SPECIAL_USE` (monitor),
-`RECEIVE_BOOT_COMPLETED` (start on boot), `VIBRATE`, `WAKE_LOCK` (looping alarm)
-and `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (optional reliability shortcut).
+`RECEIVE_BOOT_COMPLETED` (start on boot), `VIBRATE`, `WAKE_LOCK` (looping alarm),
+`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (optional reliability shortcut),
+`ACCESS_NETWORK_STATE` (to tag samples as Wi-Fi / cellular) and
+`PACKAGE_USAGE_STATS` — special **usage access** the user turns on in system
+Settings, used only to see which app is in front and for how long. Deny it and
+the engine still learns overall screen-on and standby drain; app names, screen
+time and per-app drain simply stay hidden.
 
 ## Credits and licence
 

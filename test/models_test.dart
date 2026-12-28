@@ -146,7 +146,7 @@ void main() {
     expect(defaults.themeMode, 'system');
     expect(defaults.topLine, 'remaining');
     expect(defaults.bottomLine, 'vitals');
-    expect(defaults.maxLogAgeDays, 28);
+    expect(defaults.maxLogAgeDays, 0); // 0 = keep forever
     expect(AppSettings.fromJson(const {'tempUnit': 5}).tempUnit, '5');
     expect(custom.copyWith(tempUnit: 'c').tempUnit, 'c');
   });

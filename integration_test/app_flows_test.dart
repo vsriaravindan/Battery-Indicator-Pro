@@ -14,6 +14,49 @@ import 'package:material_ui/material_ui.dart';
 /// On-device end-to-end flow driving the real app + native monitor on an
 /// Android emulator. Battery changes and screenshot pulls are performed by
 /// scripts/e2e_watcher.sh on the host, triggered by `E2E:` logcat markers.
+/// Synthetic unplugged telemetry for the Brain screenshots: 20 ten-minute
+/// windows alternating Chrome (24%/h) and Maps (12%/h), closed by a charging
+/// boundary sample. Timestamps end one minute before the current snapshot.
+List<Map<String, dynamic>> seededTelemetry({required int endTs, int startLevel = 94}) {
+  const chrome = 'com.android.chrome';
+  const maps = 'com.google.android.apps.maps';
+  const rates = {chrome: 24.0, maps: 12.0};
+  final apps = rates.keys.toList();
+  const windowsPerApp = 10;
+  final totalMin = windowsPerApp * apps.length * 10;
+  var ts = endTs - totalMin * 60000;
+  var level = startLevel;
+  Map<String, dynamic> row(int ts, int level, {String? fg, int status = 3, int plugged = 0}) => {
+        'ts': ts,
+        'level': level,
+        'status': status,
+        'plugged': plugged,
+        'temp': 31.5,
+        'voltage': 3950,
+        'current': null,
+        'charge': null,
+        'screen': true,
+        'fg': fg,
+        'saver': false,
+        'brightness': 128,
+        'net': 'wifi',
+        'doze': false,
+        'boot': 4711,
+      };
+  final out = <Map<String, dynamic>>[];
+  for (var i = 0; i < windowsPerApp * apps.length; i++) {
+    final app = apps[i % apps.length];
+    final r = rates[app]!;
+    for (var m = 0; m < 10; m++) {
+      out.add(row(ts + m * 60000, (level - r * (m / 60.0)).round(), fg: app));
+    }
+    ts += 600000;
+    level -= (r * 10 / 60.0).round();
+  }
+  out.add(row(ts, level, fg: apps.last, status: 2, plugged: 1));
+  return out;
+}
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   const native = MethodChannel('batterybot/native');
@@ -290,8 +333,74 @@ void main() {
     await pumpFor(const Duration(milliseconds: 900));
     await shot('15_history_dark');
 
+    // ------------------------------------------------ battery brain (learned)
+    await tapKey('nav_brain');
+    await pumpFor(const Duration(milliseconds: 700));
+    // Start from a clean learning slate so the seeded sessions are the only
+    // telemetry the engine sees, then verify the real native storage feeds it.
+    await controller.clearLearningData();
+    await pumpFor(const Duration(milliseconds: 400));
+    final nowMs = controller.snapshot.timestampMs;
+    final seeded = seededTelemetry(endTs: nowMs - 60000);
+    final imported = await native.invokeMethod('importLearningData', jsonEncode({
+      'replace': true,
+      'telemetry': seeded,
+      'usage': [
+        {'pkg': 'com.android.chrome', 'start': nowMs - 1500000, 'end': nowMs - 1200000},
+        {'pkg': 'com.android.chrome', 'start': nowMs - 1100000, 'end': nowMs - 700000},
+        {'pkg': 'com.google.android.apps.maps', 'start': nowMs - 2600000, 'end': nowMs - 2100000},
+      ],
+      'apps': [
+        {'pkg': 'com.android.chrome', 'label': 'Chrome'},
+        {'pkg': 'com.google.android.apps.maps', 'label': 'Maps'},
+      ],
+    }));
+    await mark('E2E:IMPORT:$imported');
+    await controller.refreshLearning();
+    await pumpFor(const Duration(milliseconds: 900));
+    await waitUntil(
+      () => controller.engine.onWindows == 20 && (controller.learnedForecast?.ready ?? false),
+      'brain ready after import',
+      seconds: 30,
+    );
+    final usageOk = controller.usageAccess;
+    final brainSource = controller.predictionSource;
+    await mark('E2E:BRAIN:usage=$usageOk source=$brainSource windows=${controller.engine.onWindows} acc=${controller.engine.accN}');
+    expect(controller.predictionSource, 'learned');
+    expect(controller.learnedForecast!.ready, isTrue);
+    expect(tester.widget<Text>(find.byKey(const Key('brain_eta'))).data, contains('left'));
+    await shot('16_brain_top');
+
+    await bounded(
+      tester.scrollUntilVisible(find.byKey(const Key('brain_accuracy_card')), 260,
+          scrollable: find.byType(Scrollable).first),
+      'scroll to brain accuracy',
+      seconds: 25,
+    );
+    await pumpFor(const Duration(milliseconds: 400));
+    await shot('17_brain_why_accuracy');
+
+    await bounded(
+      tester.scrollUntilVisible(find.byKey(const Key('brain_charging_card')), 260,
+          scrollable: find.byType(Scrollable).first),
+      'scroll to brain charging',
+      seconds: 25,
+    );
+    await pumpFor(const Duration(milliseconds: 400));
+    await shot('18_brain_charging');
+
+    await bounded(
+      tester.scrollUntilVisible(find.byKey(const Key('brain_data_card')), 260,
+          scrollable: find.byType(Scrollable).first),
+      'scroll to brain data',
+      seconds: 25,
+    );
+    await pumpFor(const Duration(milliseconds: 400));
+    await shot('19_brain_data');
+
     await mark('E2E:DONE');
     // ignore: avoid_print
-    print('BBOT_E2E_OK alarms=${controller.alarms.length} logs=${controller.logs.length}');
+    print('BBOT_E2E_OK alarms=${controller.alarms.length} logs=${controller.logs.length} '
+        'brain_windows=${controller.engine.onWindows} acc=${controller.engine.accN} usage=$usageOk');
   }, timeout: const Timeout(Duration(minutes: 14)));
 }

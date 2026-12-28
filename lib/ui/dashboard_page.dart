@@ -13,10 +13,12 @@ class DashboardPage extends StatelessWidget {
     super.key,
     required this.controller,
     required this.onOpenAlarms,
+    this.onOpenBrain,
   });
 
   final AppController controller;
   final VoidCallback onOpenAlarms;
+  final VoidCallback? onOpenBrain;
 
   @override
   Widget build(BuildContext context) {
@@ -43,7 +45,7 @@ class DashboardPage extends StatelessWidget {
                 if (!controller.notificationsEnabled) _NotificationsBlockedCard(controller: controller),
                 _HeroCard(controller: controller),
                 const SizedBox(height: 14),
-                _ForecastCard(controller: controller),
+                _ForecastCard(controller: controller, onOpenBrain: onOpenBrain),
                 SectionLabel('Vitals', trailing: _UpdatedLabel(snapshot: s)),
                 _VitalsGrid(controller: controller),
                 if (enabledAlarms.isNotEmpty) ...[
@@ -511,9 +513,10 @@ class _MetricDivider extends StatelessWidget {
 }
 
 class _ForecastCard extends StatelessWidget {
-  const _ForecastCard({required this.controller});
+  const _ForecastCard({required this.controller, this.onOpenBrain});
 
   final AppController controller;
+  final VoidCallback? onOpenBrain;
 
   @override
   Widget build(BuildContext context) {
@@ -521,13 +524,30 @@ class _ForecastCard extends StatelessWidget {
     final s = controller.snapshot;
     final prediction = controller.prediction;
     final mode = controller.settings.predictionType;
+    final lf = controller.learnedForecast;
+    final learned = controller.predictionSource == 'learned' && lf != null && lf.ready && prediction != null;
 
     String title;
     String subtitle;
     IconData icon;
     Color tone;
 
-    if (prediction != null) {
+    if (learned) {
+      if (lf.charged) {
+        title = 'Full in ${formatDurationShort(lf.predMs)}';
+        subtitle = 'Likely ${formatDurationShort(lf.loMs)} – ${formatDurationShort(lf.hiMs)} · 80% range';
+        icon = Icons.bolt_rounded;
+        tone = p.mint;
+      } else {
+        final withinDay = lf.predMs < 24 * 3600 * 1000;
+        title = withinDay
+            ? 'Lasts until about ${formatClock(DateTime.fromMillisecondsSinceEpoch(prediction.predictedAtMs))}'
+            : 'About ${formatDurationLong(lf.predMs)} left';
+        subtitle = 'Likely ${formatDurationShort(lf.loMs)} – ${formatDurationShort(lf.hiMs)} · 80% range';
+        icon = Icons.psychology_rounded;
+        tone = p.accentInk;
+      }
+    } else if (prediction != null) {
       final at = DateTime.fromMillisecondsSinceEpoch(prediction.predictedAtMs);
       final withinDay = prediction.remainingMs < 24 * 3600 * 1000;
       if (prediction.charged) {
@@ -561,7 +581,8 @@ class _ForecastCard extends StatelessWidget {
     return BbCard(
       key: const Key('forecast_card'),
       radius: 24,
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
+      onTap: onOpenBrain,
       child: Row(
         children: [
           Container(
@@ -585,7 +606,16 @@ class _ForecastCard extends StatelessWidget {
                       style: manrope(9.5, weight: FontWeight.w800, color: p.muted, letterSpacing: 1.2),
                     ),
                     const Spacer(),
-                    ShadePill(predictionModeLabel(mode), dense: true, fg: p.muted, bg: p.surfaceAlt),
+                    if (learned)
+                      ShadePill(
+                        'LEARNED',
+                        key: const Key('forecast_source'),
+                        dense: true,
+                        fg: p.onAccent,
+                        bg: p.accent,
+                      )
+                    else
+                      ShadePill(predictionModeLabel(mode), dense: true, fg: p.muted, bg: p.surfaceAlt),
                   ],
                 ),
                 const SizedBox(height: 4),
@@ -595,10 +625,14 @@ class _ForecastCard extends StatelessWidget {
                   style: sora(16.5, weight: FontWeight.w600, color: p.text, letterSpacing: -0.3),
                 ),
                 const SizedBox(height: 2),
-                Text(subtitle, style: manrope(12, color: p.muted, height: 1.3)),
+                Text(subtitle, key: const Key('forecast_subtitle'), style: manrope(12, color: p.muted, height: 1.3)),
               ],
             ),
           ),
+          if (onOpenBrain != null) ...[
+            const SizedBox(width: 4),
+            Icon(Icons.chevron_right_rounded, color: p.faint, size: 22),
+          ],
         ],
       ),
     );

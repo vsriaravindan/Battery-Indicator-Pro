@@ -136,12 +136,48 @@ class SettingsPage extends StatelessWidget {
     await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const HelpPage()));
   }
 
+  Future<void> _clearLearning(BuildContext context) async {
+    final p = context.palette;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Clear learning data?'),
+        content: const Text(
+          'This deletes the recorded battery telemetry, app usage sessions, scored forecasts and the trained model, '
+          'so BatteryBrain starts learning from scratch. Settings, alarms and the battery history log stay.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            style: TextButton.styleFrom(foregroundColor: p.muted),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const Key('confirm_clear_learning_settings'),
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: p.coral,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(88, 44),
+            ),
+            child: const Text('Clear'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await controller.clearLearningData();
+    if (context.mounted) showNotice(context, 'Learning data cleared.');
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
     final settings = s;
     final info = controller.appInfo;
-    final daysLabel = '${settings.maxLogAgeDays} ${settings.maxLogAgeDays == 1 ? 'day' : 'days'}';
+    final daysLabel = settings.maxLogAgeDays <= 0
+        ? 'Forever'
+        : '${settings.maxLogAgeDays} ${settings.maxLogAgeDays == 1 ? 'day' : 'days'}';
     final bootLabel = switch (settings.startAtBoot) {
       'never' => 'Never',
       'auto' => 'If it was running',
@@ -322,7 +358,7 @@ class SettingsPage extends StatelessWidget {
                     onTap: () => _choose<String>(
                       context: context,
                       title: 'Time-remaining estimate',
-                      message: 'Choose how forecasts are calculated. Auto works well for most people.',
+                      message: 'Choose the fallback estimator. It is used until BatteryBrain has learned enough, and whenever you pick a specific style below. Auto works well for most people.',
                       selected: settings.predictionType,
                       keyFor: (v) => Key('pred_$v'),
                       options: const [
@@ -364,15 +400,18 @@ class SettingsPage extends StatelessWidget {
                   SettingsRow(
                     key: const Key('row_log_age'),
                     leading: Icons.hourglass_bottom_rounded,
-                    title: 'Keep history for',
-                    subtitle: 'Older entries are pruned when you plug in',
+                    title: 'Keep battery log for',
+                    subtitle: settings.maxLogAgeDays <= 0
+                        ? 'Nothing is pruned automatically'
+                        : 'Older entries are pruned when you plug in',
                     trailing: _ValueChevron(label: daysLabel),
                     onTap: () => _choose<int>(
                       context: context,
-                      title: 'Keep history for',
+                      title: 'Keep battery log for',
                       selected: settings.maxLogAgeDays,
                       keyFor: (v) => Key('keep_$v'),
                       options: const [
+                        SheetOption(value: 0, label: 'Forever', subtitle: 'Never prune the battery log'),
                         SheetOption(value: 1, label: '1 day'),
                         SheetOption(value: 2, label: '2 days'),
                         SheetOption(value: 4, label: '4 days'),
@@ -383,6 +422,57 @@ class SettingsPage extends StatelessWidget {
                       ],
                       onSelected: (v) => controller.updateSettings((st) => st.copyWith(maxLogAgeDays: v)),
                     ),
+                  ),
+                ],
+              ),
+
+              // ------------------------------------------------ battery brain
+              const SectionLabel('Battery brain'),
+              SettingsCard(
+                children: [
+                  SettingsRow(
+                    key: const Key('row_usage_access'),
+                    leading: Icons.query_stats_rounded,
+                    title: 'App usage access',
+                    subtitle: controller.usageAccess
+                        ? 'On — learning which apps are in front and how long you use them'
+                        : 'Off — allow it so BatteryBrain can learn which apps drain your battery',
+                    titleColor: controller.usageAccess ? null : p.warn,
+                    trailing: controller.usageAccess
+                        ? ShadePill('On', dense: true, fg: p.mint, bg: p.mint.withValues(alpha: 0.13))
+                        : TextButton(
+                            key: const Key('open_usage_access'),
+                            onPressed: controller.openUsageAccessSettings,
+                            child: const Text('Allow'),
+                          ),
+                    onTap: controller.usageAccess ? null : controller.openUsageAccessSettings,
+                  ),
+                  SettingsRow(
+                    key: const Key('row_learning_data'),
+                    leading: Icons.psychology_outlined,
+                    title: 'Learning history',
+                    subtitle: '${controller.learningStats.telemetry} samples over '
+                        '${controller.engine.telemetryDays.length} ${controller.engine.telemetryDays.length == 1 ? 'day' : 'days'} — '
+                        'kept until you clear it',
+                  ),
+                  SettingsRow(
+                    key: const Key('export_learning'),
+                    leading: Icons.ios_share_rounded,
+                    title: 'Export learning history (CSV)',
+                    subtitle: 'Battery telemetry with screen and foreground-app context',
+                    onTap: () async {
+                      final path = await controller.exportLearningCsv();
+                      if (!context.mounted) return;
+                      showNotice(context, path.isEmpty ? 'Nothing to export yet.' : 'Learning history prepared for sharing.');
+                    },
+                  ),
+                  SettingsRow(
+                    key: const Key('clear_learning'),
+                    leading: Icons.delete_sweep_outlined,
+                    title: 'Clear learning data',
+                    subtitle: 'Removes telemetry, app usage, scored forecasts and the trained model',
+                    titleColor: p.coral,
+                    onTap: () => _clearLearning(context),
                   ),
                 ],
               ),
@@ -497,7 +587,9 @@ class SettingsPage extends StatelessWidget {
                         title: const Text('Your data stays on this device'),
                         content: const Text(
                           'BatteryBot Pro does not collect, store or transmit any personal information. '
-                          'Battery readings, history, alarms and settings live only in the app on this phone. '
+                          'Battery readings, history, alarms, settings and learning telemetry live only in the app on this phone. '
+                          'If you allow usage access, Android tells BatteryBot which app is in front and for how long; '
+                          'that is stored on this phone and used only to estimate battery drain per app. '
                           'There are no accounts, ads or analytics, and nothing is uploaded.',
                         ),
                         actions: [

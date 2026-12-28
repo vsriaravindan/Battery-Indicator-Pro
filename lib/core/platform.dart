@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 
 import 'models.dart';
+import 'telemetry.dart';
 
 /// Everything the app needs from the Android monitor, expressed as plain
 /// async methods so widgets and tests never talk to platform channels directly.
@@ -50,8 +51,26 @@ abstract class BatteryBridge {
     String mime = 'text/plain',
     String subject = 'BatteryBot Pro',
   });
+
   Future<bool> requestPinWidget(String which);
   Future<void> log(String message);
+
+  // ------------------------------------------------------- learning engine
+  Future<bool> hasUsageAccess();
+  Future<void> openUsageAccessSettings();
+  Future<List<TelemetrySample>> getTelemetry({int sinceId = 0, int fromTs = 0, int limit = 5000});
+  Future<List<UsageSessionRow>> getUsageSessions({int fromTs = 0, int limit = 20000});
+  Future<Map<String, String>> getApps();
+  Future<LearningStats> getLearningStats();
+  Future<void> clearLearningData();
+  Future<String> readEngineState();
+  Future<void> writeEngineState(String state);
+  Future<List<int>> saveForecasts(List<Map<String, dynamic>> forecasts);
+  Future<void> resolveForecasts(List<Map<String, dynamic>> updates);
+  Future<List<ForecastRow>> getForecasts({int limit = 200});
+  Future<void> setEngineEta(String json);
+  Future<String> exportLearningCsv();
+  Future<void> importLearningData(Map<String, dynamic> data);
 
   Future<void> dispose();
 }
@@ -249,9 +268,115 @@ class NativeBatteryBridge implements BatteryBridge {
     return res == true;
   }
 
+
   @override
   Future<void> log(String message) async {
     await _method.invokeMethod('log', jsonEncode({'message': message}));
+  }
+
+  // ------------------------------------------------------- learning engine
+
+  static List<Map<String, dynamic>> _decodeList(dynamic raw) {
+    if (raw is String) {
+      return (jsonDecode(raw) as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    return (raw as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  }
+
+  @override
+  Future<bool> hasUsageAccess() async {
+    final res = await _method.invokeMethod('hasUsageAccess');
+    return res == true;
+  }
+
+  @override
+  Future<void> openUsageAccessSettings() async {
+    await _method.invokeMethod('openUsageAccessSettings');
+  }
+
+  @override
+  Future<List<TelemetrySample>> getTelemetry({int sinceId = 0, int fromTs = 0, int limit = 5000}) async {
+    final raw = await _method.invokeMethod('getTelemetry', jsonEncode({
+      'sinceId': sinceId,
+      'fromTs': fromTs,
+      'limit': limit,
+    }));
+    return _decodeList(raw).map(TelemetrySample.fromJson).toList();
+  }
+
+  @override
+  Future<List<UsageSessionRow>> getUsageSessions({int fromTs = 0, int limit = 20000}) async {
+    final raw = await _method.invokeMethod('getUsageSessions', jsonEncode({'fromTs': fromTs, 'limit': limit}));
+    return _decodeList(raw).map(UsageSessionRow.fromJson).toList();
+  }
+
+  @override
+  Future<Map<String, String>> getApps() async {
+    final raw = await _method.invokeMethod('getApps');
+    final out = <String, String>{};
+    for (final m in _decodeList(raw)) {
+      out[(m['pkg'] ?? '').toString()] = (m['label'] ?? '').toString();
+    }
+    return out;
+  }
+
+  @override
+  Future<LearningStats> getLearningStats() async {
+    final raw = await _method.invokeMethod('learningStats');
+    if (raw is String) {
+      return LearningStats.fromJson(Map<String, dynamic>.from(jsonDecode(raw) as Map));
+    }
+    return LearningStats.fromJson(Map<String, dynamic>.from(raw as Map));
+  }
+
+  @override
+  Future<void> clearLearningData() async {
+    await _method.invokeMethod('clearLearningData');
+  }
+
+  @override
+  Future<String> readEngineState() async {
+    final res = await _method.invokeMethod<String>('readEngineState');
+    return res ?? '';
+  }
+
+  @override
+  Future<void> writeEngineState(String state) async {
+    await _method.invokeMethod('writeEngineState', state);
+  }
+
+  @override
+  Future<List<int>> saveForecasts(List<Map<String, dynamic>> forecasts) async {
+    final res = await _method.invokeMethod('saveForecasts', jsonEncode(forecasts));
+    final list = res is String ? jsonDecode(res) as List : res as List;
+    return list.map((e) => (e as num).toInt()).toList();
+  }
+
+  @override
+  Future<void> resolveForecasts(List<Map<String, dynamic>> updates) async {
+    await _method.invokeMethod('resolveForecasts', jsonEncode(updates));
+  }
+
+  @override
+  Future<List<ForecastRow>> getForecasts({int limit = 200}) async {
+    final raw = await _method.invokeMethod('getForecasts', limit);
+    return _decodeList(raw).map(ForecastRow.fromJson).toList();
+  }
+
+  @override
+  Future<void> setEngineEta(String json) async {
+    await _method.invokeMethod('setEngineEta', json);
+  }
+
+  @override
+  Future<String> exportLearningCsv() async {
+    final res = await _method.invokeMethod<String>('exportLearningCsv');
+    return res ?? '';
+  }
+
+  @override
+  Future<void> importLearningData(Map<String, dynamic> data) async {
+    await _method.invokeMethod('importLearningData', jsonEncode(data));
   }
 
   @override

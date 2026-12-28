@@ -24,6 +24,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
@@ -302,6 +303,138 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
 
+                // ------------------------------------------- learning engine
+                "getTelemetry" -> {
+                    val o = JSONObject(call.arguments as String)
+                    result.success(
+                        db.telemetryPage(
+                            o.optLong("sinceId", 0L),
+                            o.optLong("fromTs", 0L),
+                            o.optInt("limit", 5000)
+                        ).toString()
+                    )
+                }
+
+                "getUsageSessions" -> {
+                    val o = JSONObject(call.arguments as String)
+                    result.success(
+                        db.usageSessions(o.optLong("fromTs", 0L), o.optInt("limit", 20000)).toString()
+                    )
+                }
+
+                "getApps" -> result.success(db.apps().toString())
+
+                "learningStats" -> result.success(db.learningStats().toString())
+
+                "clearLearningData" -> {
+                    db.clearLearningData()
+                    try {
+                        engineStateFile().delete()
+                    } catch (_: Exception) {
+                    }
+                    result.success(true)
+                }
+
+                "readEngineState" -> {
+                    val f = engineStateFile()
+                    result.success(if (f.exists()) f.readText(Charsets.UTF_8) else "")
+                }
+
+                "writeEngineState" -> {
+                    val tmp = File(filesDir, "engine_state.json.tmp")
+                    tmp.writeText(call.arguments as? String ?: "", Charsets.UTF_8)
+                    tmp.renameTo(engineStateFile())
+                    result.success(true)
+                }
+
+                "saveForecasts" -> {
+                    val ids = db.saveForecasts(JSONArray(call.arguments as String))
+                    result.success(ids.toString())
+                }
+
+                "resolveForecasts" -> {
+                    db.resolveForecasts(JSONArray(call.arguments as String))
+                    result.success(true)
+                }
+
+                "getForecasts" -> {
+                    val limit = (call.arguments as? Number)?.toInt() ?: 200
+                    result.success(db.forecasts(limit).toString())
+                }
+
+                "hasUsageAccess" -> result.success(TelemetryRecorder.hasUsageAccess(this))
+
+                "openUsageAccessSettings" -> {
+                    try {
+                        startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                    } catch (_: Exception) {
+                        try {
+                            startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+                        } catch (_: Exception) {
+                        }
+                    }
+                    result.success(true)
+                }
+
+                "setEngineEta" -> {
+                    store.putString(SettingsStore.RT_ENGINE_ETA, call.arguments as? String ?: "")
+                    MonitorService.refresh(this)
+                    result.success(true)
+                }
+
+                "exportLearningCsv" -> {
+                    val csv = db.exportTelemetryCsv()
+                    val now = System.currentTimeMillis()
+                    val file = writeExport("batterybot-brain-$now.csv", csv)
+                    val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/csv"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, "BatteryBot Pro learning history")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    try {
+                        startActivity(Intent.createChooser(send, getString(R.string.share_file_title)))
+                    } catch (_: Exception) {
+                    }
+                    result.success(file.absolutePath)
+                }
+
+                "importLearningData" -> {
+                    // Used by tests and restore flows: bulk-loads telemetry,
+                    // usage sessions and app labels in one call.
+                    val o = JSONObject(call.arguments as String)
+                    if (o.optBoolean("replace", false)) db.clearLearningData()
+                    var t = 0
+                    var u = 0
+                    var a = 0
+                    o.optJSONArray("telemetry")?.let { arr: JSONArray ->
+                        for (i in 0 until arr.length()) {
+                            db.insertTelemetry(arr.getJSONObject(i))
+                            t++
+                        }
+                    }
+                    o.optJSONArray("usage")?.let { arr: JSONArray ->
+                        for (i in 0 until arr.length()) {
+                            val r = arr.getJSONObject(i)
+                            db.insertUsageSession(
+                                r.optString("pkg", ""),
+                                r.optLong("start", 0L),
+                                r.optLong("end", 0L)
+                            )
+                            u++
+                        }
+                    }
+                    o.optJSONArray("apps")?.let { arr: JSONArray ->
+                        for (i in 0 until arr.length()) {
+                            val r = arr.getJSONObject(i)
+                            db.upsertApp(r.optString("pkg", ""), r.optString("label", ""), System.currentTimeMillis())
+                            a++
+                        }
+                    }
+                    result.success(JSONObject().put("telemetry", t).put("usage", u).put("apps", a).toString())
+                }
+
                 "saveE2eShot" -> {
                     // Writes an in-app rendered frame for the emulator test harness
                     // to pull through `adb exec-out run-as`.
@@ -331,6 +464,8 @@ class MainActivity : FlutterActivity() {
         val services = am.getRunningServices(80)
         return services.any { it.service.className == MonitorService::class.java.name }
     }
+
+    private fun engineStateFile(): File = File(filesDir, "engine_state.json")
 
     private fun writeExport(fileName: String, content: String): File {
         val dir = File(cacheDir, "exports")

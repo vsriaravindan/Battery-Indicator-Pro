@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/app_controller.dart';
 import 'alarms_page.dart';
+import 'brain_page.dart';
 import 'dashboard_page.dart';
 import 'history_page.dart';
 import 'settings_page.dart';
@@ -35,7 +36,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      widget.controller.refreshSystemState();
+      widget.controller.refreshLearning();
     }
   }
 
@@ -44,6 +45,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     setState(() => _tab = index);
     if (index == 1 || index == 2) {
       widget.controller.refreshAll();
+    } else if (index == 3) {
+      widget.controller.refreshLearning();
     }
   }
 
@@ -89,9 +92,14 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                   child: IndexedStack(
                     index: _tab,
                     children: [
-                      DashboardPage(controller: controller, onOpenAlarms: () => _select(2)),
+                      DashboardPage(
+                        controller: controller,
+                        onOpenAlarms: () => _select(2),
+                        onOpenBrain: () => _select(3),
+                      ),
                       HistoryPage(controller: controller),
                       AlarmsPage(controller: controller),
+                      BrainPage(controller: controller),
                       SettingsPage(controller: controller),
                     ],
                   ),
@@ -116,6 +124,7 @@ class _NavBar extends StatelessWidget {
     (key: 'nav_now', label: 'Now', icon: Icons.bolt_rounded, activeIcon: Icons.bolt_rounded),
     (key: 'nav_history', label: 'History', icon: Icons.insights_outlined, activeIcon: Icons.insights_rounded),
     (key: 'nav_alarms', label: 'Alarms', icon: Icons.notifications_none_rounded, activeIcon: Icons.notifications_active_rounded),
+    (key: 'nav_brain', label: 'Brain', icon: Icons.psychology_outlined, activeIcon: Icons.psychology_rounded),
     (key: 'nav_settings', label: 'Settings', icon: Icons.tune_rounded, activeIcon: Icons.tune_rounded),
   ];
 

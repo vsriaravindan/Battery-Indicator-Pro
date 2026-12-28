@@ -34,6 +34,25 @@ class HelpPage extends StatelessWidget {
             'average speed per hour.',
       ),
       (
+        icon: Icons.psychology_outlined,
+        title: 'BatteryBrain: forecasts that learn',
+        body: 'BatteryBot records a small telemetry sample every 30 seconds while the screen is on and every '
+            '2 minutes while it is off: level, current, temperature, screen state, brightness, network, battery saver '
+            'and — if you allow usage access — the app in front.\n\n'
+            'The on-device engine splits unplugged time into pure-context windows and learns how fast the battery '
+            'falls with each app, brightness, temperature, battery saver and charge level, plus a charging curve per '
+            'plug type. Forecasts come with an 80% range and a confidence label. Every learned forecast is saved and '
+            'checked against the battery’s real drop about 15–20 minutes later, so the Brain tab can show the median '
+            'error, how often the range was right, and whether it is improving.\n\n'
+            'Apps are ranked by estimated drain while in front. That is inferred from your battery telemetry, not '
+            'read from Android’s per-app power stats (those are not available to third-party apps). The classic '
+            'estimate stays active until the brain has enough windows — about an hour of varied screen-on use and a '
+            'few screen-off hours.\n\n'
+            'The engine runs entirely on the phone and needs no network. Raw telemetry is kept until you clear it in '
+            'Brain → On-device data or Settings → Battery brain; clearing resets the trained model too. Uninstalling '
+            'the app removes everything.',
+      ),
+      (
         icon: Icons.notifications_active_rounded,
         title: 'Alarms that fit the moment',
         body: '• Becomes fully charged — the moment Android reports full.\n'
