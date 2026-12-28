@@ -14,14 +14,21 @@ native Kotlin monitor, keeping the features people rely on and adding more.
 
 ## Download
 
-Prebuilt release APK (51.0 MB, debug-signed, minSdk 26):
+Prebuilt release APKs (14.0.0, debug-signed, minSdk 26):
 
-- [`dist/batterybot-pro-13.0.0.apk`](dist/batterybot-pro-13.0.0.apk)
-- SHA-256: `b28b913be241fd0b9e198d4cc3a7596f1333e16c5ae48832b4162ca67d9771fc`
-- Same application ID as BatteryBot Pro (`com.darshancomputing.BatteryIndicatorPro`),
-  so it installs as an update over the Play Store version only if signatures
-  match; otherwise uninstall the old app first (history is stored on the device
-  in the app's private database and is removed with it).
+| Build | File | Size | SHA-256 |
+| --- | --- | --- | --- |
+| Standard — `com.darshancomputing.BatteryIndicatorPro`, all ABIs | [`dist/batterybot-pro-14.0.0.apk`](dist/batterybot-pro-14.0.0.apk) | 51.6 MB | `46995cc6304487ebc27edc29d340ad15886a00cc9fb24599538096622b420456` |
+| Install-alongside — `com.darshancomputing.BatteryIndicatorPro.next`, "BatteryBot Pro Next", arm64 | [`dist/batterybot-pro-next-14.0.0-arm64.apk`](dist/batterybot-pro-next-14.0.0-arm64.apk) | 18.4 MB | `db1b0a183070afb36d2fbf46f46e2f31ece11925af64fd6ba1d797ea23ebca03` |
+
+- The standard build uses the same application ID as BatteryBot Pro, so it
+  installs as an update over the Play Store version only if signatures match;
+  otherwise uninstall the old app first (history is stored on the device in the
+  app's private database and is removed with it).
+- The `.next` build installs alongside the store app (separate package id,
+  second icon "BatteryBot Pro Next") and never collides with the store
+  signature. It updates in place over an earlier 13.0.0 `.next` build because
+  both are signed with the same debug key.
 
 ## What it does
 
@@ -142,9 +149,15 @@ Prebuilt release APK (51.0 MB, debug-signed, minSdk 26):
 | ![Dashboard](docs/screenshots/01_dashboard_charging.png) | ![History](docs/screenshots/05_history.png) |
 | ![Alarms](docs/screenshots/07_alarms_preset_added.png) | ![Alarm editor](docs/screenshots/08_alarm_editor.png) |
 | ![Ringing alarm](docs/screenshots/10_alarm_ringing.png) | ![Settings](docs/screenshots/12_settings_dark.png) |
+| ![Battery brain](docs/screenshots/16_brain_top.png) | ![Accuracy and charging](docs/screenshots/17_brain_why_accuracy.png) |
+| ![Charging curve](docs/screenshots/18_brain_charging.png) | ![Learning data](docs/screenshots/19_brain_data.png) |
 
 All screenshots in `docs/screenshots/` are captured from the real debug APK on
 an Android 14 emulator by the end-to-end flow (see [docs/TESTING.md](docs/TESTING.md)).
+The Brain frames use a deterministic seeded session imported through the native
+`importLearningData` endpoint (Chrome at 24 %/h and Maps at 12 %/h over 20
+discharge windows) so the learned forecast, scored accuracy and app list are
+reproducible in CI.
 
 ## Build and run
 
@@ -176,14 +189,16 @@ before distributing a release.
 
 ```bash
 flutter analyze
-flutter test test/                 # unit, controller and widget tests
+flutter test test/                 # 83 unit, controller and widget tests
 flutter test integration_test/ -d <device>   # on-device end-to-end flow
 ```
 
 The emulator end-to-end flow and its host-side watcher are documented in
 [docs/TESTING.md](docs/TESTING.md). In CI, `.github/workflows/android-e2e.yml`
 runs the unit/widget tests and, on an Android 14 emulator, the full flow plus
-native checks (service, notification, SQLite log, widget on the home screen).
+native checks (service, notification, SQLite log, widget on the home screen,
+learning tables and engine state, live telemetry sample). Verified green on
+[fork run 52293717579](https://github.com/vsriaravindan/Battery-Indicator-Pro/actions/runs/52293717579).
 
 ### Regenerating artwork
 
