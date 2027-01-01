@@ -249,7 +249,7 @@ runs the unit/widget tests and, on an Android 14 emulator, the full flow plus
 native checks (service, notification, SQLite log, widget on the home screen,
 learning tables and engine state, live telemetry sample, and a learned charger
 profile with live watts). Verified green on:
-- 14.2.0 — [fork run PENDING](PENDING)
+- 14.2.0 — [fork run 53133442382](https://github.com/vsriaravindan/Battery-Indicator-Pro/actions/runs/53133442382) (22 emulator frames, `BRAIN_OK`, `CHARGE_OK`, `TELEMETRY_OK`; Brain seeded with unplugged status `4`)
 - 14.1.0 — [fork run 52318702449](https://github.com/vsriaravindan/Battery-Indicator-Pro/actions/runs/52318702449) (22 emulator frames, `BRAIN_OK`, `CHARGE_OK`, `TELEMETRY_OK`)
 - 14.0.0 — [fork run 52293717579](https://github.com/vsriaravindan/Battery-Indicator-Pro/actions/runs/52293717579)
 
