@@ -262,7 +262,7 @@ class _HeroCard extends StatelessWidget {
     final gaugeStyle = charging
         ? chargerGaugeStyle(p, chargeTier)
         : (start: levelColor, end: Color.lerp(levelColor, p.mint, 0.4)!, pulseMs: 2100);
-    final tone = charging ? p.mint : (s.full ? p.good : (s.notCharging ? p.amber : levelColor));
+    final tone = charging ? p.mint : (s.full ? p.good : (s.notCharging && s.pluggedIn ? p.amber : levelColor));
     final startColor = gaugeStyle.start;
     final endColor = gaugeStyle.end;
 
@@ -280,7 +280,7 @@ class _HeroCard extends StatelessWidget {
     } else if (s.full) {
       etaLine = 'Fully charged';
       etaSub = '${s.pluggedIn ? 'Plugged in' : 'Unplugged'} · ${formatDurationShort(now - controller.statusSince)}';
-    } else if (s.notCharging) {
+    } else if (s.notCharging && s.pluggedIn) {
       etaLine = 'Not charging';
       etaSub = 'Plugged in · ${s.pluggedLabel}';
     } else if (prediction != null) {
@@ -311,7 +311,7 @@ class _HeroCard extends StatelessWidget {
                     ? Icons.bolt_rounded
                     : s.full
                         ? Icons.check_circle_rounded
-                        : s.notCharging
+                        : s.notCharging && s.pluggedIn
                             ? Icons.pause_circle_outline_rounded
                             : Icons.battery_std_rounded,
                 fg: tone,

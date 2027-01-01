@@ -308,7 +308,7 @@ void main() {
     // Saved charger row with learned times and a Name action.
     await scrollTo(tester, find.byKey(const Key('charger_row_1')));
     expect(find.byKey(const Key('charger_row_1')), findsOneWidget);
-    expect(find.textContaining('peak ~22 W'), findsOneWidget);
+    expect(find.textContaining('typical ~22 W'), findsOneWidget);
     expect(find.textContaining('to 50%'), findsWidgets);
     expect(find.byKey(const Key('rename_charger_1')), findsOneWidget);
     expect(find.text('NOW'), findsWidgets);

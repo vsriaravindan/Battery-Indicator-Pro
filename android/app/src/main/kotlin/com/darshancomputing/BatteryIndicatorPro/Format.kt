@@ -97,7 +97,7 @@ object Formats {
         snap.charging -> "charging"
         snap.full -> "full"
         snap.pluggedIn -> "plugged"
-        snap.status == android.os.BatteryManager.BATTERY_STATUS_DISCHARGING -> "unplugged"
+        snap.onBattery -> "unplugged"
         else -> "plugged"
     }
 }

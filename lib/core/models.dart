@@ -100,6 +100,12 @@ class BatterySnapshot {
   bool get notCharging => status == BbStatus.notCharging;
   bool get pluggedIn => plugged != BbPlugged.unplugged;
 
+  /// True when the phone is running on its own battery, whatever status code
+  /// the device reports. Many phones (ColorOS/Oplus, MediaTek) report
+  /// NOT_CHARGING instead of DISCHARGING while unplugged, so "unplugged and
+  /// not charging/full" is the reliable signal.
+  bool get onBattery => !pluggedIn && !charging && !full;
+
   String get statusLabel {
     switch (status) {
       case BbStatus.charging:
@@ -107,7 +113,7 @@ class BatterySnapshot {
       case BbStatus.discharging:
         return 'Discharging';
       case BbStatus.notCharging:
-        return 'Not charging';
+        return pluggedIn ? 'Not charging' : 'Discharging';
       case BbStatus.full:
         return 'Fully charged';
       default:
@@ -154,7 +160,7 @@ class BatterySnapshot {
     if (charging) return 'charging';
     if (full) return 'full';
     if (pluggedIn) return 'plugged';
-    if (status == BbStatus.discharging) return 'unplugged';
+    if (onBattery) return 'unplugged';
     return 'other';
   }
 
@@ -261,6 +267,9 @@ class LogEntry {
   bool get full => status == BbStatus.full;
   bool get pluggedIn => plugged != BbPlugged.unplugged;
 
+  /// Unplugged and running on battery (see [BatterySnapshot.onBattery]).
+  bool get onBattery => !pluggedIn && !charging && !full;
+
   String get statusLabel {
     switch (status) {
       case BbStatus.charging:
@@ -268,7 +277,7 @@ class LogEntry {
       case BbStatus.discharging:
         return 'Discharging';
       case BbStatus.notCharging:
-        return 'Not charging';
+        return pluggedIn ? 'Not charging' : 'Discharging';
       case BbStatus.full:
         return 'Fully charged';
       default:
@@ -296,7 +305,7 @@ class LogEntry {
     if (charging) return 'charging';
     if (full) return 'full';
     if (pluggedIn) return 'plugged';
-    if (status == BbStatus.discharging) return 'unplugged';
+    if (onBattery) return 'unplugged';
     return 'other';
   }
 

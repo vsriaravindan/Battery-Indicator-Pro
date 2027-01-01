@@ -163,7 +163,7 @@ class AppController extends ChangeNotifier {
     learnedForecast = engine.forecastForSnapshot(snapshot, nowMs: now > 0 ? now : null);
     final lf = learnedForecast;
     final charging = snapshot.charging && snapshot.pluggedIn;
-    final onBattery = snapshot.status == BbStatus.discharging && snapshot.plugged == BbPlugged.unplugged;
+    final onBattery = snapshot.onBattery;
     final usable = lf != null &&
         lf.ready &&
         lf.predMs > 0 &&

@@ -30,12 +30,19 @@ data class BatterySnapshot(
     val full: Boolean get() = status == BatteryManager.BATTERY_STATUS_FULL
     val pluggedIn: Boolean get() = plugged != 0
 
+    /**
+     * Running on battery. Many phones (ColorOS/Oplus, MediaTek) report
+     * NOT_CHARGING instead of DISCHARGING while unplugged, so the plug state
+     * decides, not the status code alone.
+     */
+    val onBattery: Boolean get() = !pluggedIn && !charging && !full
+
     fun statusLabel(): String = when (status) {
         BatteryManager.BATTERY_STATUS_CHARGING -> "Charging"
         BatteryManager.BATTERY_STATUS_DISCHARGING -> "Discharging"
-        BatteryManager.BATTERY_STATUS_NOT_CHARGING -> "Not charging"
+        BatteryManager.BATTERY_STATUS_NOT_CHARGING -> if (pluggedIn) "Not charging" else "Discharging"
         BatteryManager.BATTERY_STATUS_FULL -> "Fully charged"
-        else -> "Unknown"
+        else -> if (onBattery) "Discharging" else "Unknown"
     }
 
     /** Compact status label used on home screen widgets. */
@@ -43,7 +50,7 @@ data class BatterySnapshot(
         charging -> "Charging"
         full -> "Full"
         pluggedIn -> "Plugged in"
-        status == BatteryManager.BATTERY_STATUS_DISCHARGING -> "On battery"
+        onBattery -> "On battery"
         else -> "Battery"
     }
 
@@ -93,7 +100,9 @@ data class BatterySnapshot(
             val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN)
             val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
             val tempC = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0
-            val voltageMv = intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0)
+            val rawVoltage = intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0)
+            // Some devices report whole volts (3-4) instead of millivolts.
+            val voltageMv = if (rawVoltage in 1..20) rawVoltage * 1000 else rawVoltage
             val health = intent.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN)
             val technology = intent.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY) ?: ""
             val present = intent.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true)

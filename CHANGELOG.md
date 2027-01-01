@@ -1,5 +1,76 @@
 # Changelog
 
+## 14.2.0 — Battery brain learns on ColorOS phones, calibrated on real data
+
+Battery brain no longer sits at "Waiting for the battery" with "no drain
+data" for every app on phones that report a non-standard battery status, and
+its drain model has been rebuilt and checked against a real 5,634-sample
+export from a ColorOS/Oplus phone.
+
+### Fixed
+
+- **"Waiting for the battery" and "no drain data"**: ColorOS/Oplus (and many
+  MediaTek) phones report battery status `4` (NOT_CHARGING) instead of `3`
+  (DISCHARGING) while unplugged. The brain only learned from status `3`, so
+  days of telemetry produced zero training samples, no learned forecast and no
+  per-app drain. "Unplugged and not charging/full" now counts as on-battery in
+  the Dart engine, the controller, the Brain tab and the Kotlin monitor
+  (status label, status category, widgets).
+- **Whole-volt battery readings**: the same phones report `EXTRA_VOLTAGE` in
+  whole volts (3–4) instead of millivolts. Readings are normalised on ingest
+  and for existing telemetry, so voltage (4.00 V, not 0.004 V), watts, live
+  charger watts and charger tiers are correct.
+- **Charger names from typical watts**: saved chargers and their speed tiers
+  now use the mean battery-side watts instead of the single highest sample at
+  plug-in. A 4 W charger that spiked once to 21 W is shown as
+  "Standard charger · ~4 W" (peak still listed separately).
+- **Old learned state is rebuilt once**: the engine state version is bumped,
+  so on first launch after updating the app's existing telemetry (up to 45
+  days) is replayed into the new model. No data is lost or re-imported.
+
+### More accurate on-device learning
+
+- **Exposure-weighted drain model** replaces short same-context windows. In
+  the real export 76% of trainable screen-on windows were shorter than 5
+  minutes (median 2.7 min) and mostly measured a 0% drop because battery
+  percent is an integer; that biased rates low and made residuals huge. Now
+  every 30 s (screen on) / 2 min (screen off) interval adds its elapsed time
+  as exposure and the level drop as the outcome, with robust weighting of
+  large residuals. The model converges without per-interval forgetting
+  (priors keep it stable), and battery level is no longer used as a rate
+  feature because it only changes when a drop happens.
+- **Per-app effects** need 3 drain readings to earn a slot, are shrunk toward
+  the typical screen-on baseline (prior sd 3 %/h) and are bounded to ±14 %/h,
+  so a few readings can no longer produce a 70 %/h app. Apps appear with
+  "Learning · N readings" until they reach 6 readings.
+- **Honest 80% ranges**: the conformal quantile is taken from the outcomes of
+  actual scored forecasts (using the smallest range that would have covered
+  each result), and a screen-on forecast is expired rather than scored if the
+  screen turns off before it resolves.
+- **Tooling**: `tool/backtest_csv.dart` replays an exported Battery brain CSV
+  offline and reports what was learned, per-app rates, charger profiles and
+  20–30 minute ahead forecast accuracy.
+
+### Measured on the supplied ColorOS export (5,634 samples, 3.9 days)
+
+| | 14.1 window model* | 14.2 exposure model |
+| --- | --- | --- |
+| Screen-on / standby readings learned | 349 / 10 | 455 / 52 |
+| Apps with learned drain | 25 slots | 47 observed, 20 slotted |
+| Forecast rate vs real 20–30 min drain | 12.18 vs 13.50 %/h (−5.2% bias) | 13.47 vs 13.50 %/h (+3.7% bias) |
+| Median relative error, next 20–30 min, mixed apps | 29.5% | 18.5% |
+| Median relative error, next 20–30 min, same app | 60.9% | 9.1% |
+| Scored forecast median error | 1h 04m | 1h 01m |
+| 80% range hit rate | 74% | 75% |
+| Forecast at 24% screen-on | 2h 01m (range 1h 10m – 7h 13m) | 1h 33m (range 1h 04m – 2h 46m) |
+| Charger profiles | 2 × "Cable charger", no watts | Standard ~4 W, ~6 W; Fast ~18 W |
+
+\* with only the status-4 fix applied, so the comparison is about the model.
+
+- 96 unit, controller and widget tests (new ColorOS status-4 learning test,
+  whole-volt watt/charger test, status label/category tests); emulator flow
+  seeds its Brain session with unplugged status `4` to cover the same path.
+- Brain hero/data wording now says drain readings instead of windows.
 ## 14.1.0 — chargers, live watts and accurate charging time
 
 Charging is now learned per charger and the charging screen shows what the

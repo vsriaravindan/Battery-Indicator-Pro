@@ -38,16 +38,18 @@ import 'theme.dart';
 }
 
 /// Dialog to name (or rename) a learned charger. Leaving the field blank
-/// restores the automatic label such as "Fast charger · ~48 W peak".
+/// restores the automatic label such as "Fast charger · ~22 W".
 Future<void> showChargerRenameDialog(BuildContext context, AppController controller, int profileId) async {
   final profile = controller.engine.profileById(profileId);
   if (profile == null) return;
   final ctrl = TextEditingController(text: profile.name ?? '');
   final autoName = controller.engine.autoChargerName(profile);
+  final avg = profile.powerN > 0 ? profile.powerSum / profile.powerN : null;
   final peak = profile.powerN > 0 ? profile.peakW : null;
   final detail = [
     autoName,
-    if (peak != null) 'peak ~${peak.round()} W into battery',
+    if (avg != null) 'typical ~${avg.round()} W into battery',
+    if (peak != null) 'peak ~${peak.round()} W',
     '${profile.sessions} ${profile.sessions == 1 ? 'session' : 'sessions'} learned',
   ].join(' · ');
 

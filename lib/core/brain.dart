@@ -243,6 +243,7 @@ class ChargerProfileSummary {
     required this.sessions,
     required this.points,
     required this.peakWatts,
+    required this.avgWatts,
     required this.lastTs,
     required this.ms0to50,
     required this.ms50to80,
@@ -258,6 +259,7 @@ class ChargerProfileSummary {
   final int sessions;
   final int points;
   final double? peakWatts;
+  final double? avgWatts;
   final int lastTs;
   final int ms0to50;
   final int ms50to80;
@@ -291,11 +293,18 @@ List<ChargerProfileSummary> chargerProfiles(LearningEngine engine, {int activePr
       name: engine.chargerDisplayName(p),
       userNamed: p.name != null && p.name!.trim().isNotEmpty,
       tier: LearningEngine.chargeTierForWatts(
-        p.powerN > 0 ? p.peakW : (liveHere && live.powerSamples > 0 ? live.peakW : null),
+        p.powerN > 0
+            ? p.powerSum / p.powerN
+            : (liveHere && live.powerSamples > 0
+                ? live.avgW
+                : (liveHere && live.powerSamples > 0 ? live.powerEwma : null)),
       ),
       sessions: p.sessions + (liveHere ? 1 : 0),
       points: pts + (liveHere ? live.observedPoints : 0),
       peakWatts: p.powerN > 0 ? p.peakW : (liveHere && live.powerSamples > 0 ? live.peakW : null),
+      avgWatts: p.powerN > 0
+          ? p.powerSum / p.powerN
+          : (liveHere && live.powerSamples > 0 ? live.avgW : null),
       lastTs: p.lastTs,
       ms0to50: sum(0, 50),
       ms50to80: sum(50, 80),

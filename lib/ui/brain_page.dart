@@ -143,7 +143,7 @@ class _ForecastHero extends StatelessWidget {
 
     if (lf == null) {
       big = 'Waiting for the battery';
-      range = snap.full || snap.notCharging
+      range = snap.full || snap.pluggedIn
           ? 'Unplug the charger or start a discharge to see a learned estimate.'
           : 'A forecast appears as soon as the battery reports its state.';
       basis = '';
@@ -212,7 +212,7 @@ class _ForecastHero extends StatelessWidget {
         }
       } else {
         big = 'Still learning';
-        range = '${lf.windows} of ${lf.windowsNeeded} screen-on windows learned';
+        range = '${lf.windows} of ${lf.windowsNeeded} screen-on drain readings learned';
         basis = 'Use a few apps while on battery — the classic estimate stays active until then.';
         detail = '';
         extra = Padding(
@@ -229,7 +229,7 @@ class _ForecastHero extends StatelessWidget {
         confidence = _confidenceLabel(lf.q, lf.windows, 14);
       } else {
         big = 'Still learning standby';
-        range = '${lf.windows} of ${lf.windowsNeeded} screen-off windows learned';
+        range = '${lf.windows} of ${lf.windowsNeeded} screen-off drain readings learned';
         basis = 'Keep the background monitor on — the classic estimate stays active until then.';
         detail = '';
         extra = Padding(
@@ -738,7 +738,7 @@ class _AppRow extends StatelessWidget {
       tone = eff.totalPctPerHour >= 16 ? p.coral : (eff.totalPctPerHour >= 11 ? p.amber : p.mint);
     } else if (observed > 0) {
       impact = 'Learning';
-      impactSub = '$observed ${observed == 1 ? 'session' : 'sessions'}';
+      impactSub = '$observed ${observed == 1 ? 'reading' : 'readings'}';
       tone = p.muted;
     } else {
       impact = '—';
@@ -1222,7 +1222,9 @@ class _ChargerRow extends StatelessWidget {
     final p = context.palette;
     final tone = chargerTierColors(p, summary.tier);
     final detail = [
-      if (summary.peakWatts != null) 'peak ~${summary.peakWatts!.round()} W',
+      if (summary.avgWatts != null) 'typical ~${summary.avgWatts!.round()} W',
+      if (summary.peakWatts != null && (summary.avgWatts == null || (summary.peakWatts! - summary.avgWatts!).abs() >= 3))
+        'peak ~${summary.peakWatts!.round()} W',
       '${summary.sessions} ${summary.sessions == 1 ? 'session' : 'sessions'}',
     ].join(' · ');
     return Padding(
@@ -1438,7 +1440,7 @@ class _DataCard extends StatelessWidget {
             icon: Icons.fact_check_outlined,
             iconBg: p.mint,
             title: 'Forecast log',
-            value: '${stats.forecasts} forecasts · ${engine.onWindows + engine.offWindows} learning windows',
+            value: '${stats.forecasts} forecasts · ${engine.onWindows + engine.offWindows} drain readings',
             sub: '${engine.onWindows} screen-on, ${engine.offWindows} screen-off, ${engine.chargeLearnedPoints} charge points learned.',
           ),
           const SizedBox(height: 6),

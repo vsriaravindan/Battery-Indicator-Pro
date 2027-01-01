@@ -27,7 +27,10 @@ List<Map<String, dynamic>> seededTelemetry({required int endTs, int startLevel =
   final totalMin = windowsPerApp * apps.length * 10;
   var ts = endTs - totalMin * 60000;
   var level = startLevel;
-  Map<String, dynamic> row(int ts, int level, {String? fg, int status = 3, int plugged = 0}) => {
+  // Discharge rows use status 4 (NOT_CHARGING) with plugged 0, the way
+  // ColorOS/Oplus phones report an unplugged battery; the engine must still
+  // learn from them.
+  Map<String, dynamic> row(int ts, int level, {String? fg, int status = 4, int plugged = 0}) => {
         'ts': ts,
         'level': level,
         'status': status,
@@ -419,7 +422,7 @@ void main() {
     await controller.refreshLearning();
     await pumpFor(const Duration(milliseconds: 900));
     await waitUntil(
-      () => controller.engine.onWindows == 20 && (controller.learnedForecast?.ready ?? false),
+      () => controller.engine.onWindows == 60 && (controller.learnedForecast?.ready ?? false),
       'brain ready after import',
       seconds: 30,
     );

@@ -14,12 +14,12 @@ native Kotlin monitor, keeping the features people rely on and adding more.
 
 ## Download
 
-Prebuilt release APKs (14.1.0, debug-signed, minSdk 26):
+Prebuilt release APKs (14.2.0, debug-signed, minSdk 26):
 
 | Build | File | Size | SHA-256 |
 | --- | --- | --- | --- |
-| Standard — `com.darshancomputing.BatteryIndicatorPro`, all ABIs | [`dist/batterybot-pro-14.1.0.apk`](dist/batterybot-pro-14.1.0.apk) | 52.0 MB | `eff1a0e3408c800ee17dac1f6b6f2d6a81e33f33cdb8e1990b581479b9f9b3bf` |
-| Install-alongside — `com.darshancomputing.BatteryIndicatorPro.next`, "BatteryBot Pro Next", arm64 | [`dist/batterybot-pro-next-14.1.0-arm64.apk`](dist/batterybot-pro-next-14.1.0-arm64.apk) | 18.5 MB | `e672869c1996efd370e82a775b41b5a6e3dd566b57f9a8de2c26a16233870ed8` |
+| Standard — `com.darshancomputing.BatteryIndicatorPro`, all ABIs | [`dist/batterybot-pro-14.2.0.apk`](dist/batterybot-pro-14.2.0.apk) | 52.0 MB | `ed61c482cdb14e4895987325a4d0bf78f0b775fba70a188eebdb4fb53a6dba57` |
+| Install-alongside — `com.darshancomputing.BatteryIndicatorPro.next`, "BatteryBot Pro Next", arm64 | [`dist/batterybot-pro-next-14.2.0-arm64.apk`](dist/batterybot-pro-next-14.2.0-arm64.apk) | 18.5 MB | `730cda1ed74979e237edf0bc58d1cd4818b77bad49084e4918ec90885c383d62` |
 
 - The standard build uses the same application ID as BatteryBot Pro, so it
   installs as an update over the Play Store version only if signatures match;
@@ -51,17 +51,23 @@ Prebuilt release APKs (14.1.0, debug-signed, minSdk 26):
   30 s with the screen on and every 2 min with it off (level, current,
   temperature, screen state, brightness, network, battery saver, doze, foreground
   app), plus an immediate sample on every screen on/off. Raw samples are kept
-  indefinitely — nothing is auto-deleted.
+  indefinitely — nothing is auto-deleted. Whole-volt readings (3–4 V instead
+  of 3800–4400 mV, seen on ColorOS/Oplus phones) are normalised, and an
+  unplugged battery reported as `NOT_CHARGING` (status 4, also common on
+  ColorOS/Oplus/MediaTek) counts as discharging everywhere.
 - **App usage learning** via Android's usage access (the same data source
   Digital Wellbeing uses): foreground sessions, screen time for today / 7 days
   / 30 days and an estimated drain rate per app while it is in front. Apps earn
   a personal estimate after a few sessions; before that they read "Learning".
 - **On-device engine** (pure Dart, unit-tested):
-  - screen-on model — Bayesian recursive least squares with exponential
-    forgetting over baseline, brightness, battery saver, charge level,
-    temperature and per-app effects (32 app slots with shrinkage toward the
-    typical screen-on drain and least-used slot eviction);
-  - screen-off model — learned standby drain;
+  - **exposure-weighted drain model**: every unplugged 30 s (screen on) /
+    2 min (screen off) interval contributes its elapsed time as exposure and
+    the level drop as outcome, fitted by Bayesian recursive least squares
+    over baseline, brightness, battery saver, temperature and per-app effects
+    (32 app slots with shrinkage toward the typical screen-on drain and
+    least-used slot eviction, bounded to ±14 %/h). This avoids the downward
+    bias and huge variance of short 1%-quantised windows;
+  - screen-off model — learned standby drain from the same exposure method;
   - charging curve per plug type (AC / USB / wireless / other) across five
     level bands, blended with sensible priors until enough of your own sessions
     exist;
@@ -71,15 +77,20 @@ Prebuilt release APKs (14.1.0, debug-signed, minSdk 26):
   adaptive conformal quantile of recent errors and the model's own predictive
   variance, so ranges start wide and tighten as certainty grows.
 - **Self-scoring**: every learned forecast is saved in SQLite and compared with
-  the battery's real drop about 15–20 minutes later. The Accuracy card shows
-  median error, how often the range was right, scored count, a 14-day daily
-  error chart, week-over-week trend and the latest forecast outcomes.
+  the battery's real drop about 15–20 minutes later (a screen-on forecast is
+  expired instead when the screen turns off first). The 80% conformal range is
+  learned from those actual outcomes. The Accuracy card shows median error,
+  how often the range was right, scored count, a 14-day daily error chart,
+  week-over-week trend and the latest forecast outcomes.
 - **Why this estimate**: an additive breakdown of the predicted drain rate (or
   the live charge taper by band), plus a "put it down now" idle estimate
   whenever the screen is on.
 - **The classic estimator stays as the fallback** until the brain has enough
-  windows (about an hour of varied screen-on use and a few screen-off hours);
-  your existing Estimate type setting still controls that fallback.
+  drain readings (8 screen-on 1% drops or 6 screen-off drops — roughly the
+  first hour of screen use); your existing Estimate type setting still
+  controls that fallback. On first launch after updating, the existing
+  telemetry table is replayed into the new model, so the forecast is ready
+  straight away.
 - **Notification and widgets** use the learned ETA while it is fresh, even
   when the app is closed.
 - **Data controls**: export learning telemetry as CSV, or clear learning data
@@ -91,13 +102,15 @@ Prebuilt release APKs (14.1.0, debug-signed, minSdk 26):
 
 - **Charger profiles**: each plug-in session is fingerprinted by plug type,
   per-band charging pace and measured battery-side watts. Repeated chargers
-  become saved profiles (up to 12) with a learned taper and peak watts; new
-  chargers are recognised after a few percent of charge. Rename them from the
+  become saved profiles (up to 12) with a learned taper and typical (mean)
+  battery-side watts plus peak watts; new chargers are recognised after a few
+  percent of charge. Rename them from the
   dashboard card, Brain → Charging, or the live block ("My 67W Realme").
 - **Live charger card** while charging: charger name, **watts into the battery**
   (voltage × current, battery-side — wall power is higher), %/min, peak watts,
   session gain and a speed tier pill — Standard (<10 W), Fast (10–30 W), Super
-  fast (30–60 W), Ultra fast (60 W+). The Name action sits right on the card.
+  fast (30–60 W), Ultra fast (60 W+). Tiers and automatic names use typical
+  watts, not a single plug-in spike. The Name action sits right on the card.
 - **Speed-coloured charging animation**: the gauge gradient and pulse speed
   follow the measured tier (blue → mint/lime → lime/amber → amber/coral), with
   a faster pulse for faster chargers. It reflects measured power, not the
@@ -191,9 +204,10 @@ All screenshots in `docs/screenshots/` are captured from the real debug APK on
 an Android 14 emulator by the end-to-end flow (see [docs/TESTING.md](docs/TESTING.md)).
 The Brain frames use deterministic seeded sessions imported through the native
 `importLearningData` endpoint (Chrome at 24 %/h and Maps at 12 %/h over 20
-discharge windows; two fast-charger sessions plus a live 30→60% session at
-5000 mA × 4400 mV for the charger frames) so the learned forecasts, scored
-accuracy, app list and charger profile are reproducible in CI.
+discharge windows reported with unplugged status 4, like a ColorOS phone; two
+fast-charger sessions plus a live 30→60% session at 5000 mA × 4400 mV for the
+charger frames) so the learned forecasts, scored accuracy, app list and
+charger profile are reproducible in CI.
 
 ## Build and run
 
@@ -225,7 +239,7 @@ before distributing a release.
 
 ```bash
 flutter analyze
-flutter test test/                 # 93 unit, controller and widget tests
+flutter test test/                 # 96 unit, controller and widget tests
 flutter test integration_test/ -d <device>   # on-device end-to-end flow
 ```
 
@@ -235,6 +249,7 @@ runs the unit/widget tests and, on an Android 14 emulator, the full flow plus
 native checks (service, notification, SQLite log, widget on the home screen,
 learning tables and engine state, live telemetry sample, and a learned charger
 profile with live watts). Verified green on:
+- 14.2.0 — [fork run PENDING](PENDING)
 - 14.1.0 — [fork run 52318702449](https://github.com/vsriaravindan/Battery-Indicator-Pro/actions/runs/52318702449) (22 emulator frames, `BRAIN_OK`, `CHARGE_OK`, `TELEMETRY_OK`)
 - 14.0.0 — [fork run 52293717579](https://github.com/vsriaravindan/Battery-Indicator-Pro/actions/runs/52293717579)
 

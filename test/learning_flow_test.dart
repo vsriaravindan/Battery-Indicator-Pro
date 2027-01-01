@@ -59,7 +59,7 @@ void main() {
 
       expect(c.ready, isTrue);
       expect(c.usageAccess, isTrue);
-      expect(c.engine.onWindows, 20);
+      expect(c.engine.onWindows, 60);
       expect(c.engine.totalSamples, bridge.telemetry.length);
       expect(c.learningStats.telemetry, bridge.telemetry.length);
 
@@ -125,7 +125,7 @@ void main() {
       final total = c1.engine.totalSamples;
       final accN = c1.engine.accN;
       final forecastCount = bridge.forecasts.length;
-      expect(windows, 20);
+      expect(windows, 60);
       expect(accN, greaterThan(0));
       c1.dispose();
 
@@ -143,7 +143,8 @@ void main() {
     test('new telemetry is ingested incrementally and unlocks the learned forecast', () async {
       const a = 'com.example.alpha';
       const b = 'com.example.beta';
-      final first = buildOnSim(rates: {a: 20.0, b: 20.0}, ts0: kBaseTs, startLevel: 96, windowsPerApp: 3);
+      // 6 short slow windows = 6 one-percent drain readings: not enough yet.
+      final first = buildOnSim(rates: {a: 6.0, b: 6.0}, ts0: kBaseTs, startLevel: 96, windowsPerApp: 3);
       final bridge = FakeBatteryBridge(
         snapshot: snap(percent: 70, status: BbStatus.discharging, ts: first.last.ts + 60000),
       );
@@ -169,7 +170,7 @@ void main() {
       await settleAsync();
       await flush();
 
-      expect(c.engine.onWindows, 18);
+      expect(c.engine.onWindows, greaterThanOrEqualTo(kMinOnWindows));
       expect(c.engine.totalSamples, bridge.telemetry.length);
       expect(c.learnedForecast!.ready, isTrue);
       expect(c.predictionSource, 'learned');

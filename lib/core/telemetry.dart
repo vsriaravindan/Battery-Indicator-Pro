@@ -1,5 +1,13 @@
 import 'models.dart';
 
+/// Some devices (ColorOS/Oplus) report battery voltage in whole volts
+/// (3–4) instead of millivolts (3800–4400). Normalise to millivolts so
+/// displayed voltage and battery-side watts are right.
+int normalizeVoltageMv(int raw) {
+  if (raw > 0 && raw <= 20) return raw * 1000;
+  return raw;
+}
+
 /// One sampled row of the learning telemetry stream.
 class TelemetrySample {
   const TelemetrySample({
@@ -43,7 +51,11 @@ class TelemetrySample {
   bool get charging => status == BbStatus.charging;
   bool get full => status == BbStatus.full;
   bool get pluggedIn => plugged != BbPlugged.unplugged;
-  bool get dischargingUnplugged => status == BbStatus.discharging && plugged == BbPlugged.unplugged;
+
+  /// Unplugged and running down, whatever status code the device reports:
+  /// ColorOS/Oplus phones report NOT_CHARGING (4) while unplugged instead of
+  /// DISCHARGING (3), so both count as a discharge sample.
+  bool get dischargingUnplugged => plugged == BbPlugged.unplugged && !charging && !full;
 
   /// Brightness normalised to 0..1 (some devices report 0..1023/4095).
   double get brightness01 {
@@ -60,7 +72,7 @@ class TelemetrySample {
       status: (j['status'] as num?)?.toInt() ?? BbStatus.unknown,
       plugged: (j['plugged'] as num?)?.toInt() ?? 0,
       tempC: (j['temp'] as num?)?.toDouble() ?? 0,
-      voltageMv: (j['voltage'] as num?)?.toInt() ?? 0,
+      voltageMv: normalizeVoltageMv((j['voltage'] as num?)?.toInt() ?? 0),
       currentMa: (j['current'] as num?)?.toInt(),
       chargeMah: (j['charge'] as num?)?.toDouble(),
       screenOn: j['screen'] == true || j['screen'] == 1,

@@ -66,6 +66,21 @@ void main() {
     expect(snapshot.copyWith(status: BbStatus.discharging, plugged: 0).statusCategory, 'unplugged');
   });
 
+  test('unplugged NOT_CHARGING is treated as discharging (ColorOS/Oplus)', () {
+    // Many phones report status 4 (NOT_CHARGING) instead of 3 (DISCHARGING)
+    // while unplugged. It must still count as running on battery.
+    final s = snapshot.copyWith(status: BbStatus.notCharging, plugged: BbPlugged.unplugged);
+    expect(s.onBattery, isTrue);
+    expect(s.discharging, isFalse);
+    expect(s.statusLabel, 'Discharging');
+    expect(s.statusCategory, 'unplugged');
+    // Plugged in but not charging stays "Not charging".
+    final plugged = snapshot.copyWith(status: BbStatus.notCharging, plugged: BbPlugged.ac);
+    expect(plugged.onBattery, isFalse);
+    expect(plugged.statusLabel, 'Not charging');
+    expect(plugged.statusCategory, 'plugged');
+  });
+
   test('log entry JSON round-trip', () {
     const entry = LogEntry(
       id: 7,

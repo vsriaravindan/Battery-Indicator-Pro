@@ -15,15 +15,23 @@ flutter test test/
 | `test/predictor_test.dart` | charging / discharging rate learning, session reset, defaults, all estimate modes |
 | `test/insights_test.dart` | charging session grouping, summaries, status duration, filters, chart ranges |
 | `test/format_test.dart` | durations, temperatures, units, alarm titles, notification lines, CSV, backup round-trip |
-| `test/models_test.dart` | snapshot / log / alarm / settings JSON round-trips, label mapping |
+| `test/models_test.dart` | snapshot / log / alarm / settings JSON round-trips, label mapping, unplugged NOT_CHARGING as Discharging |
 | `test/controller_test.dart` | controller init, broadcasts, alarms, settings, history, backup/restore |
 | `test/app_widget_test.dart` | dashboard, navigation, history UI, alarm presets/editor/ringing banner, settings, preview, backup/restore, help |
-| `test/learning_engine_test.dart` | RLS recovery, per-app drain learning and forecast ordering, warm-up gating, screen-off standby learning, feature effects (brightness / saver / temperature), charging-curve learning and priors, charger profiles (fast vs slow separation, matching, live-session adaptation, watts tiers, rename/auto-name, persistence, accuracy vs plug-only), forecast scoring, conformal range widening on noisy data, JSON persistence |
+| `test/learning_engine_test.dart` | RLS recovery, per-app drain learning and forecast ordering, warm-up gating, screen-off standby learning, feature effects (brightness / saver / temperature), real-phone quirks (unplugged status 4 / NOT_CHARGING learning, whole-volt normalisation, typical-watt charger naming), charging-curve learning and priors, charger profiles (fast vs slow separation, matching, live-session adaptation, watts tiers, rename/auto-name, persistence, accuracy vs plug-only), forecast scoring, conformal range widening on noisy data, JSON persistence |
 | `test/learning_flow_test.dart` | controller loads telemetry + engine state, learned vs classic prediction, state reuse across restarts, incremental ingest, usage access later, clear learning data, CSV export, charge fallback; brain report helpers (usage windows, accuracy trend, charge summaries) |
 | `test/brain_widget_test.dart` | Brain tab hero / why / apps / accuracy / charging / data cards, usage-access prompt and grant flow, dashboard learned forecast opens Brain, charging dashboard (charger card, watts, tier pill, tier-coloured gauge + pulse, inline rename), Brain charging card (live session, saved charger, Name flow), settings export + clear learning data, Forever retention |
 
 Widget tests load the bundled Sora and Manrope fonts and run at a phone-sized
-viewport (411 × 914 dp).
+viewport (411 × 914 dp). 96 tests in total.
+
+`tool/backtest_csv.dart` replays a real exported `batterybot-brain-*.csv`
+offline through the same engine and reports learned readings, app rates,
+charger profiles and 20–30 minute ahead forecast error:
+
+```bash
+dart run tool/backtest_csv.dart path/to/batterybot-brain-YYYYMMDDHHMM.csv
+```
 
 ## 2. Emulator end-to-end flow
 
@@ -53,11 +61,12 @@ The `e2e` job builds the real debug APK, boots a Pixel 6 AVD (API 34,
    the dark dashboard and history.
 6. **BatteryBrain** — clears learning data, imports a deterministic synthetic
    session through the native `importLearningData` endpoint (20 ten-minute
-   discharge windows alternating Chrome at 24 %/h and Maps at 12 %/h, plus app
-   sessions), refreshes the engine and waits for 20 learned windows and a ready
-   learned forecast. Asserts the learned ETA contains "left", then captures the
-   Brain hero, accuracy, charging and data sections. With usage access granted
-   by the host script, the tab shows Chrome/Maps labels and estimated impact.
+   discharge windows alternating Chrome at 24 %/h and Maps at 12 %/h, imported
+   with unplugged status `4` like a ColorOS phone, plus app sessions),
+   refreshes the engine and waits for 60 drain readings and a ready learned
+   forecast. Asserts the learned ETA contains "left", then captures the Brain
+   hero, accuracy, charging and data sections. With usage access granted by
+   the host script, the tab shows Chrome/Maps labels and estimated impact.
 7. **Charging & charger profiles** — switches the emulator battery to 60%
    charging, clears learning data, imports a deterministic charging session
    through `importLearningData` (two complete fast-charger sessions at 5000 mA

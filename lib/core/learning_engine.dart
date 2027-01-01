@@ -31,12 +31,15 @@ const int kAppSlotStart = 6;
 
 const double kOnSigma2 = 12.25; // (3.5 %/h residual std)
 const double kOffSigma2 = 6.25; // (2.5 %/h residual std)
-const double kOnLambda = 0.9985; // exponential forgetting per window
-const double kOffLambda = 0.997;
+// Exposure updates arrive every sample interval (30 s on, 120 s off), so no
+// per-interval forgetting is applied: it would forget a third of the model
+// in an hour. The regularising priors keep the fit stable instead.
+const double kOnLambda = 1.0;
+const double kOffLambda = 1.0;
 
 const int kMinOnWindows = 8;
 const int kMinOffWindows = 6;
-const int kMinAppObs = 2;
+const int kMinAppObs = 3;
 const int kMinChargePoints = 20;
 const int kChargePriorN = 2;
 const int kForecastEveryMs = 15 * 60 * 1000;
@@ -48,6 +51,7 @@ const double kProfileMatchLogTol = 0.35;
 const int kMaxChargerProfiles = 12;
 const double kMinOnRate = 0.35;
 const double kMaxOnRate = 80.0;
+const double kMaxAppExtra = 14.0;
 const double kMinOffRate = 0.12;
 const double kMaxOffRate = 25.0;
 
@@ -72,9 +76,13 @@ class RlsModel {
     required this.theta,
     required this.p,
     required this.count,
+    this.thetaMin,
+    this.thetaMax,
   });
 
   final int dim;
+  final List<double>? thetaMin;
+  final List<double>? thetaMax;
   final List<double> priorVar;
   final double sigma2;
   final double lambda;
@@ -86,6 +94,8 @@ class RlsModel {
     required List<double> priorVar,
     required double sigma2,
     required double lambda,
+    List<double>? thetaMin,
+    List<double>? thetaMax,
   }) {
     final d = priorVar.length;
     final p = List.generate(d, (i) => List<double>.filled(d, 0.0)..[i] = priorVar[i]);
@@ -97,13 +107,20 @@ class RlsModel {
       theta: List<double>.filled(d, 0.0),
       p: p,
       count: 0,
+      thetaMin: thetaMin,
+      thetaMax: thetaMax,
     );
   }
 
   double dotX(List<double> x) => _dot(theta, x);
 
   /// One weighted observation `y ≈ θ·x`. Returns the pre-update residual.
-  double update(List<double> x, double y, double weight) {
+  ///
+  /// [lambda] overrides the forgetting factor for this update; exposure-based
+  /// models apply forgetting proportionally to how much time an observation
+  /// covers instead of once per tiny sample interval.
+  double update(List<double> x, double y, double weight, {double? lambda}) {
+    final lam = lambda ?? this.lambda;
     final d = dim;
     final px = List<double>.filled(d, 0.0);
     for (var i = 0; i < d; i++) {
@@ -119,7 +136,7 @@ class RlsModel {
       xpx += x[i] * px[i];
     }
     final resid = y - _dot(theta, x);
-    final denom = lambda * sigma2 + weight * xpx;
+    final denom = lam * sigma2 + weight * xpx;
     if (!(denom > 0) || !resid.isFinite) return resid;
     final k = List<double>.filled(d, 0.0);
     for (var i = 0; i < d; i++) {
@@ -128,7 +145,7 @@ class RlsModel {
     for (var i = 0; i < d; i++) {
       theta[i] += k[i] * resid;
     }
-    final inv = 1.0 / lambda;
+    final inv = 1.0 / lam;
     for (var i = 0; i < d; i++) {
       final row = p[i];
       for (var j = 0; j < d; j++) {
@@ -156,6 +173,13 @@ class RlsModel {
     for (var i = 1; i < dim; i++) {
       theta[i] = _clamp(theta[i], -60.0, 60.0);
     }
+    final lo = thetaMin;
+    final hi = thetaMax;
+    if (lo != null && hi != null) {
+      for (var i = 0; i < dim && i < lo.length && i < hi.length; i++) {
+        theta[i] = _clamp(theta[i], lo[i], hi[i]);
+      }
+    }
   }
 
   /// Neutralises one feature (used when an app slot is reassigned).
@@ -179,6 +203,8 @@ class RlsModel {
     required List<double> priorVar,
     required double sigma2,
     required double lambda,
+    List<double>? thetaMin,
+    List<double>? thetaMax,
   }) {
     final d = priorVar.length;
     final thetaRaw = (j['theta'] as List?) ?? const [];
@@ -206,6 +232,8 @@ class RlsModel {
       theta: theta,
       p: p,
       count: (j['count'] as num?)?.toInt() ?? 0,
+      thetaMin: thetaMin,
+      thetaMax: thetaMax,
     );
   }
 }
@@ -213,65 +241,6 @@ class RlsModel {
 // ---------------------------------------------------------------------------
 // Plain data carried by the engine
 // ---------------------------------------------------------------------------
-
-class OpenWindow {
-  OpenWindow({
-    required this.startTs,
-    required this.startLevel,
-    required this.screenOn,
-    required this.fg,
-    required this.saver,
-    required this.boot,
-    required this.lastTs,
-    required this.lastLevel,
-    required this.samples,
-    required this.sumBrightness,
-    required this.sumTemp,
-  });
-
-  int startTs;
-  double startLevel;
-  bool screenOn;
-  String? fg;
-  bool saver;
-  int boot;
-  int lastTs;
-  double lastLevel;
-  int samples;
-  double sumBrightness;
-  double sumTemp;
-
-  double get avgBrightness => samples > 0 ? sumBrightness / samples : 0.45;
-  double get avgTemp => samples > 0 ? sumTemp / samples : 30.0;
-
-  Map<String, dynamic> toJson() => {
-        'startTs': startTs,
-        'startLevel': startLevel,
-        'screenOn': screenOn,
-        'fg': fg,
-        'saver': saver,
-        'boot': boot,
-        'lastTs': lastTs,
-        'lastLevel': lastLevel,
-        'samples': samples,
-        'sumBrightness': sumBrightness,
-        'sumTemp': sumTemp,
-      };
-
-  factory OpenWindow.fromJson(Map<String, dynamic> j) => OpenWindow(
-        startTs: (j['startTs'] as num).toInt(),
-        startLevel: (j['startLevel'] as num).toDouble(),
-        screenOn: j['screenOn'] == true,
-        fg: j['fg']?.toString(),
-        saver: j['saver'] == true,
-        boot: (j['boot'] as num?)?.toInt() ?? 0,
-        lastTs: (j['lastTs'] as num).toInt(),
-        lastLevel: (j['lastLevel'] as num).toDouble(),
-        samples: (j['samples'] as num?)?.toInt() ?? 1,
-        sumBrightness: (j['sumBrightness'] as num?)?.toDouble() ?? 0.45,
-        sumTemp: (j['sumTemp'] as num?)?.toDouble() ?? 30.0,
-      );
-}
 
 class ChargeTrail {
   ChargeTrail({
@@ -715,9 +684,11 @@ class LearningForecast {
 /// On-device online learning engine for battery-life prediction.
 ///
 /// It consumes the telemetry stream one sample at a time:
-///  * unplugged samples are split into pure-context windows (screen on/off,
-///    foreground app, battery saver) whose observed drain (% per hour) trains
-///    two Bayesian linear models via recursive least squares with forgetting;
+///  * every unplugged sample interval is exposure for the screen-on or
+///    screen-off model — elapsed time is the exposure and the observed drop
+///    in battery percent is the outcome — fitted with Bayesian recursive
+///    least squares over baseline, brightness, saver, temperature and 32
+///    per-app slots (no per-interval forgetting, regularising priors);
 ///  * charging samples train a per-plug, per-level-band charging curve;
 ///  * readiness-gated forecasts are logged, then scored against the realised
 ///    drain to maintain an adaptive conformal interval and accuracy stats.
@@ -727,7 +698,7 @@ class LearningForecast {
 class LearningEngine {
   LearningEngine();
 
-  static const int stateVersion = 1;
+  static const int stateVersion = 4;
 
   static final List<double> _onPriorVar = [
     484.0, // intercept (std 22 %/h)
@@ -736,7 +707,7 @@ class LearningEngine {
     64.0, // level
     100.0, // temperature
     64.0, // other app
-    ...List<double>.filled(kAppSlots, 36.0), // per-app (std 6 %/h)
+    ...List<double>.filled(kAppSlots, 9.0), // per-app (std 3 %/h)
   ];
   static final List<double> _offPriorVar = [
     64.0, // intercept (std 8 %/h)
@@ -745,7 +716,24 @@ class LearningEngine {
     36.0, // temperature
   ];
 
-  RlsModel onModel = RlsModel.fresh(priorVar: _onPriorVar, sigma2: kOnSigma2, lambda: kOnLambda);
+  static final List<double> _onThetaMin = [
+    0.0, // baseline
+    -60.0, -60.0, -60.0, -60.0, -60.0,
+    ...List<double>.filled(kAppSlots, -kMaxAppExtra),
+  ];
+  static final List<double> _onThetaMax = [
+    kMaxOnRate, // baseline
+    60.0, 60.0, 60.0, 60.0, 60.0,
+    ...List<double>.filled(kAppSlots, kMaxAppExtra),
+  ];
+
+  RlsModel onModel = RlsModel.fresh(
+    priorVar: _onPriorVar,
+    sigma2: kOnSigma2,
+    lambda: kOnLambda,
+    thetaMin: _onThetaMin,
+    thetaMax: _onThetaMax,
+  );
   RlsModel offModel = RlsModel.fresh(priorVar: _offPriorVar, sigma2: kOffSigma2, lambda: kOffLambda);
 
   final Map<String, int> appObs = {};
@@ -753,12 +741,24 @@ class LearningEngine {
   final List<String?> slotApp = List<String?>.filled(kAppSlots, null);
   final List<double> onScores = [];
   final List<double> offScores = [];
+  final List<double> onQNeed = [];
+  final List<double> offQNeed = [];
 
   /// EWMA of squared one-step residuals (%/h)² used for predictive intervals.
   double onResidVar = 9.0;
   double offResidVar = 4.0;
 
-  OpenWindow? open;
+  // Exposure counters: number of level-drop readings each model has seen,
+  // and rolling calibration buckets (exposure ms, observed drop, predicted
+  // drop) used to measure real accuracy and predictive variance.
+  int onDrops = 0;
+  int offDrops = 0;
+  double calOnMs = 0;
+  double calOnDrop = 0;
+  double calOnPred = 0;
+  double calOffMs = 0;
+  double calOffDrop = 0;
+  double calOffPred = 0;
   TelemetrySample? lastSample;
   int lastId = 0;
   int? lastSampleTs;
@@ -795,8 +795,8 @@ class LearningEngine {
 
   // ------------------------------------------------------------------ getters
 
-  int get onWindows => onModel.count;
-  int get offWindows => offModel.count;
+  int get onWindows => onDrops;
+  int get offWindows => offDrops;
   int get chargeLearnedPoints {
     var pts = 0;
     for (var c = 0; c < 4; c++) {
@@ -807,16 +807,20 @@ class LearningEngine {
     return pts;
   }
 
-  bool get dischargeReady => onModel.count >= kMinOnWindows || offModel.count >= kMinOffWindows;
+  bool get dischargeReady => onDrops >= kMinOnWindows || offDrops >= kMinOffWindows;
 
-  double get qOn => _quantile(onScores, 0.35);
-  double get qOff => _quantile(offScores, 0.3);
+  // The 80% range is [pred/(1+q), pred/(1-q)]. Each scored forecast records
+  // the smallest q that would have covered its outcome, and the conformal
+  // quantile is the 80th percentile of those needs, so the range adapts to
+  // what actually happened rather than to the model's own optimism.
+  double get qOn => _quantile(onQNeed, 0.35);
+  double get qOff => _quantile(offQNeed, 0.3);
 
   double _quantile(List<double> scores, double fallback) {
     if (scores.length < 10) return fallback;
     final s = List<double>.of(scores)..sort();
-    final idx = (0.8 * (s.length - 1)).round().clamp(0, s.length - 1);
-    return _clamp(s[idx], 0.08, 0.6);
+    final idx = (0.85 * (s.length - 1)).round().clamp(0, s.length - 1);
+    return _clamp(s[idx], 0.08, 0.85);
   }
 
   double? get medianAbsErrorMs {
@@ -858,13 +862,14 @@ class LearningEngine {
     x[0] = 1.0;
     x[1] = _clamp(brightness, 0.0, 1.0);
     x[2] = saver ? 1.0 : 0.0;
-    x[3] = (_clamp(level, 0.0, 100.0) - 50.0) / 50.0;
+    // Level is deliberately not a feature: in drop-event learning the level
+    // only changes on a drop, which would let the model explain drops by
+    // level alone. Level is used when integrating the ETA instead.
+    x[3] = 0.0;
     x[4] = _clamp((tempC - 30.0) / 10.0, -3.0, 3.0);
     final slot = fg == null ? null : slotOf[fg];
     if (slot != null) {
       x[kAppSlotStart + slot] = 1.0;
-    } else {
-      x[kOtherAppIndex] = 1.0;
     }
     return x;
   }
@@ -873,7 +878,7 @@ class LearningEngine {
     return [
       1.0,
       saver ? 1.0 : 0.0,
-      (_clamp(level, 0.0, 100.0) - 50.0) / 50.0,
+      0.0, // see onFeatures: level is not a drain-rate feature
       _clamp((tempC - 30.0) / 10.0, -3.0, 3.0),
     ];
   }
@@ -936,16 +941,16 @@ class LearningEngine {
     final base = _referenceScreenOnRate;
     final out = <AppEffect>[];
     for (final entry in appObs.entries) {
-      if (entry.value < 3) continue;
+      if (entry.value < 6) continue;
       final slot = slotOf[entry.key];
       if (slot == null) continue;
-      final extra = onModel.theta[kAppSlotStart + slot];
+      final extra = _clamp(onModel.theta[kAppSlotStart + slot], -kMaxAppExtra, kMaxAppExtra);
       if (!extra.isFinite) continue;
       out.add(AppEffect(
         pkg: entry.key,
         windows: entry.value,
         extraPctPerHour: extra,
-        totalPctPerHour: math.max(0.2, base + extra),
+        totalPctPerHour: _clamp(base + extra, kMinOnRate, kMaxOnRate),
         hasSlot: true,
       ));
     }
@@ -1043,7 +1048,7 @@ class LearningEngine {
         conformalQ: qOn,
         residVar: onResidVar,
       );
-      final ready = onModel.count >= kMinOnWindows;
+      final ready = onDrops >= kMinOnWindows;
       if (!ready) {
         return LearningForecast(
           kind: 'discharge',
@@ -1057,7 +1062,7 @@ class LearningEngine {
           hiMs: 0,
           rate: 0,
           q: q,
-          windows: onModel.count,
+          windows: onDrops,
           windowsNeeded: kMinOnWindows,
         );
       }
@@ -1066,7 +1071,7 @@ class LearningEngine {
       int? idleLo;
       int? idleHi;
       double? idleRate;
-      if (offModel.count >= kMinOffWindows) {
+      if (offDrops >= kMinOffWindows) {
         final off = _offEtaMs(level.toDouble(), saver, tempC);
         final xIdle = offFeatures(level: level.toDouble(), saver: saver, tempC: tempC);
         final idleQ = _intervalQ(
@@ -1093,7 +1098,7 @@ class LearningEngine {
         hiMs: (eta.ms / (1 - q)).round(),
         rate: eta.avgRate,
         q: q,
-        windows: onModel.count,
+        windows: onDrops,
         windowsNeeded: kMinOnWindows,
         idleMs: idleMs,
         idleLoMs: idleLo,
@@ -1110,7 +1115,7 @@ class LearningEngine {
       conformalQ: qOff,
       residVar: offResidVar,
     );
-    final ready = offModel.count >= kMinOffWindows;
+    final ready = offDrops >= kMinOffWindows;
     if (!ready) {
       return LearningForecast(
         kind: 'discharge',
@@ -1124,7 +1129,7 @@ class LearningEngine {
         hiMs: 0,
         rate: 0,
         q: q,
-        windows: offModel.count,
+        windows: offDrops,
         windowsNeeded: kMinOffWindows,
       );
     }
@@ -1141,7 +1146,7 @@ class LearningEngine {
       hiMs: (off.ms / (1 - q)).round(),
       rate: off.avgRate,
       q: q,
-      windows: offModel.count,
+      windows: offDrops,
       windowsNeeded: kMinOffWindows,
     );
   }
@@ -1214,7 +1219,7 @@ class LearningEngine {
         charge: info,
       );
     }
-    if (!(snap.status == BbStatus.discharging && snap.plugged == BbPlugged.unplugged)) return null;
+    if (!snap.onBattery) return null;
     final fresh = ls != null && now - ls.ts <= 15 * 60 * 1000 && now >= ls.ts - 60 * 1000;
     final screenOn = fresh ? ls.screenOn : true;
     final fg = screenOn && fresh ? ls.fg : null;
@@ -1266,11 +1271,12 @@ class LearningEngine {
 
   String autoChargerName(ChargerProfile p) {
     // A profile created during the current session has no finalised power
-    // stats yet; show the live session's peak so the label is meaningful.
+    // stats yet; use the live smoothed watts. Name from typical (mean)
+    // power, not a single high sample at plug-in, which can be spiky.
     final live = chargeTrail != null && chargeTrail!.profileId == p.id && p.id != 0 ? chargeTrail : null;
     final watts = p.powerN > 0
-        ? p.peakW
-        : (live != null && live.powerSamples > 0 ? live.peakW : 0.0);
+        ? p.powerSum / p.powerN
+        : (live != null && live.powerSamples > 0 ? live.avgW : 0.0);
     final tier = chargeTierForWatts(watts);
     final base = switch (tier) {
       'standard' => 'Standard charger',
@@ -1414,10 +1420,11 @@ class LearningEngine {
 
   double? _sampleWatts(TelemetrySample s) {
     final c = s.currentMa;
-    if (c == null || s.voltageMv <= 0) return null;
+    final mv = normalizeVoltageMv(s.voltageMv);
+    if (c == null || mv <= 0) return null;
     final ma = c.abs();
     if (ma <= 0 || ma > 30000) return null;
-    final w = (s.voltageMv / 1000.0) * (ma / 1000.0);
+    final w = (mv / 1000.0) * (ma / 1000.0);
     if (!w.isFinite || w < 0.2 || w > 300.0) return null;
     return w;
   }
@@ -1644,112 +1651,116 @@ class LearningEngine {
     ));
   }
 
-  // -------------------------------------------------------------- windows
+  // ------------------------------------------------------ exposure model
 
-  void _handleWindows(TelemetrySample s) {
-    final eligible = s.dischargingUnplugged;
-    final fg = s.screenOn ? s.fg : null;
-    final w = open;
-    if (w != null) {
-      final gap = s.ts - w.lastTs;
-      final maxGap = w.screenOn ? 10 * 60 * 1000 : 45 * 60 * 1000;
-      final maxDur = w.screenOn ? 45 * 60 * 1000 : 180 * 60 * 1000;
-      final sameCtx = eligible &&
-          w.screenOn == s.screenOn &&
-          w.fg == fg &&
-          w.saver == s.saver &&
-          w.boot == s.boot;
-      if (sameCtx && gap >= 0 && gap <= maxGap && (s.ts - w.startTs) <= maxDur) {
-        w.lastTs = s.ts;
-        w.lastLevel = s.level.toDouble();
-        w.samples++;
-        w.sumBrightness += s.brightness01;
-        w.sumTemp += s.tempC;
-        return;
+  /// One telemetry interval of exposure to the screen-on or screen-off model.
+  ///
+  /// Each sample interval contributes its elapsed time as exposure and the
+  /// battery drop observed in it as the outcome. Fitting drop/time against
+  /// the context features over every interval (including the many zero-drop
+  /// 30-second intervals) avoids the 1% rounding bias that short windows
+  /// have: a drop of 1% after 5 minutes is simply one more outcome among the
+  /// intervals of the same context, and the weights are proportional to
+  /// exposure, so the fitted rate is an unbiased sample-weighted rate.
+  void _handleIntervals(TelemetrySample s) {
+    final last = lastSample;
+    if (last == null || s.ts <= last.ts) return;
+    if (!(last.dischargingUnplugged && s.dischargingUnplugged)) return;
+    if (last.boot != s.boot) return;
+    final dtMs = s.ts - last.ts;
+    final maxGapMs = last.screenOn ? 10 * 60 * 1000 : 75 * 60 * 1000;
+    if (dtMs > maxGapMs) return;
+    final dtH = dtMs / 3600000.0;
+    var drop = last.level - s.level;
+    if (drop < 0) drop = 0; // level rose while unplugged: ignore
+
+    if (last.screenOn) {
+      if (drop > 0) {
+        onDrops++;
+        final pkg = last.fg;
+        if (pkg != null && pkg.isNotEmpty) {
+          final c = (appObs[pkg] ?? 0) + 1;
+          appObs[pkg] = c;
+          if (!slotOf.containsKey(pkg) && c >= kMinAppObs) _ensureSlot(pkg);
+        }
       }
-      if (sameCtx && gap >= 0 && gap <= maxGap) {
-        // Duration cap reached: close at the last sample and start fresh here.
-        _closeWindow(w, w.lastTs, w.lastLevel);
-      } else if (gap >= 0 && gap <= maxGap && w.boot == s.boot) {
-        // Context changed (app switch, screen on/off, plug): close at the
-        // boundary sample and attribute the transition drop to the old state.
-        _closeWindow(w, s.ts, s.level.toDouble());
-      } else {
-        // Telemetry gap or reboot: stop at the last trustworthy sample.
-        _closeWindow(w, w.lastTs, w.lastLevel);
-      }
-      open = null;
-    }
-    if (eligible) {
-      open = OpenWindow(
-        startTs: s.ts,
-        startLevel: s.level.toDouble(),
-        screenOn: s.screenOn,
-        fg: fg,
-        saver: s.saver,
-        boot: s.boot,
-        lastTs: s.ts,
-        lastLevel: s.level.toDouble(),
-        samples: 1,
-        sumBrightness: s.brightness01,
-        sumTemp: s.tempC,
+      final x = onFeatures(
+        level: last.level.toDouble(),
+        brightness: last.brightness01,
+        saver: last.saver,
+        tempC: last.tempC,
+        fg: last.fg,
       );
-    }
-  }
-
-  void _closeWindow(OpenWindow w, int endTs, double endLevel) {
-    final durMs = endTs - w.startTs;
-    final minDur = w.screenOn ? 90 * 1000 : 20 * 60 * 1000;
-    if (durMs < minDur) return;
-    final hours = durMs / 3600000.0;
-    final drop = w.startLevel - endLevel;
-    final rate = drop / hours;
-    if (!rate.isFinite || rate < -2.0 || rate > 150.0) return;
-    final durMin = durMs / 60000.0;
-    final avgLevel = _clamp((w.startLevel + endLevel) / 2.0, 0.0, 100.0);
-    if (w.screenOn) {
-      _trainOn(w, durMin, avgLevel, rate);
+      final pred = _clamp(onModel.dotX(x), kMinOnRate, kMaxOnRate);
+      var w = dtH * 12.0;
+      if (w > 0) {
+        final y = _clamp(drop / dtH, 0.0, 120.0);
+        final countResid = drop - pred * dtH;
+        if (countResid.abs() > 3.0) w *= 3.0 / countResid.abs();
+        onModel.update(x, y, w, lambda: 1.0);
+      }
+      calOnMs += dtMs;
+      calOnDrop += drop;
+      calOnPred += pred * dtH;
+      if (calOnMs >= 15 * 60 * 1000) {
+        _scoreBucket(
+          on: true,
+          exposureMs: calOnMs,
+          drop: calOnDrop,
+          predDrop: calOnPred,
+        );
+        calOnMs = 0;
+        calOnDrop = 0;
+        calOnPred = 0;
+      }
     } else {
-      _trainOff(w, durMin, avgLevel, rate);
+      if (drop > 0) offDrops++;
+      final x = offFeatures(level: last.level.toDouble(), saver: last.saver, tempC: last.tempC);
+      final pred = _clamp(offModel.dotX(x), kMinOffRate, kMaxOffRate);
+      var w = dtH * 6.0;
+      if (w > 0) {
+        final y = _clamp(drop / dtH, 0.0, 25.0);
+        final countResid = drop - pred * dtH;
+        if (countResid.abs() > 3.0) w *= 3.0 / countResid.abs();
+        offModel.update(x, y, w, lambda: 1.0);
+      }
+      calOffMs += dtMs;
+      calOffDrop += drop;
+      calOffPred += pred * dtH;
+      if (calOffMs >= 60 * 60 * 1000) {
+        _scoreBucket(
+          on: false,
+          exposureMs: calOffMs,
+          drop: calOffDrop,
+          predDrop: calOffPred,
+        );
+        calOffMs = 0;
+        calOffDrop = 0;
+        calOffPred = 0;
+      }
     }
   }
 
-  void _trainOn(OpenWindow w, double durMin, double avgLevel, double rate) {
-    final pkg = w.fg;
-    if (pkg != null) {
-      final c = (appObs[pkg] ?? 0) + 1;
-      appObs[pkg] = c;
-      if (!slotOf.containsKey(pkg) && c >= kMinAppObs) _ensureSlot(pkg);
+  /// Scores a calibration bucket against the rate the model predicted while
+  /// it filled, feeding the conformal quantile and the residual variance.
+  void _scoreBucket({
+    required bool on,
+    required double exposureMs,
+    required double drop,
+    required double predDrop,
+  }) {
+    final hours = exposureMs / 3600000.0;
+    if (hours <= 0) return;
+    final actualRate = drop / hours;
+    final predRate = predDrop / hours;
+    final base = on ? math.max(predRate, 0.5) : math.max(predRate, 0.2);
+    _pushScore(on ? onScores : offScores, (actualRate - predRate).abs() / base);
+    final resid = actualRate - predRate;
+    if (on) {
+      onResidVar = _clamp(onResidVar + 0.06 * (resid * resid - onResidVar), 1.0, 400.0);
+    } else {
+      offResidVar = _clamp(offResidVar + 0.06 * (resid * resid - offResidVar), 0.05, 100.0);
     }
-    final x = onFeatures(
-      level: avgLevel,
-      brightness: w.avgBrightness,
-      saver: w.saver,
-      tempC: w.avgTemp,
-      fg: pkg,
-    );
-    final y = _clamp(rate, -2.0, 80.0);
-    final raw = onModel.dotX(x);
-    final pred = _clamp(raw, kMinOnRate, kMaxOnRate);
-    _pushScore(onScores, (y - pred).abs() / math.max(pred, 0.5));
-    final resid = y - raw;
-    onResidVar = _clamp(onResidVar + 0.08 * (resid * resid - onResidVar), 0.05, 400.0);
-    final huber = resid.abs() <= 7.0 ? 1.0 : 7.0 / resid.abs();
-    final weight = _clamp(durMin / 30.0, 0.25, 2.0);
-    onModel.update(x, y, weight * huber);
-  }
-
-  void _trainOff(OpenWindow w, double durMin, double avgLevel, double rate) {
-    final x = offFeatures(level: avgLevel, saver: w.saver, tempC: w.avgTemp);
-    final y = _clamp(rate, -1.0, 25.0);
-    final raw = offModel.dotX(x);
-    final pred = _clamp(raw, kMinOffRate, kMaxOffRate);
-    _pushScore(offScores, (y - pred).abs() / math.max(pred, 0.2));
-    final resid = y - raw;
-    offResidVar = _clamp(offResidVar + 0.08 * (resid * resid - offResidVar), 0.01, 100.0);
-    final huber = resid.abs() <= 3.0 ? 1.0 : 3.0 / resid.abs();
-    final weight = _clamp(durMin / 90.0, 0.2, 2.0);
-    offModel.update(x, y, weight * huber);
   }
 
   void _pushScore(List<double> list, double score) {
@@ -1868,6 +1879,13 @@ class LearningEngine {
         }
         continue;
       }
+      // A screen-on forecast is conditional on the screen staying on; once
+      // the screen goes off the premise has ended, so it is not scored
+      // against a completely different standby regime.
+      if (f.kind == 'on' && !s.screenOn) {
+        _expire(f, s.ts);
+        continue;
+      }
       if (elapsed < kMinResolveMs) {
         keep.add(f);
         continue;
@@ -1893,6 +1911,14 @@ class LearningEngine {
     final actualMs = (f.level / rate * 3600000.0).round();
     final err = f.predMs - actualMs;
     final covered = actualMs >= f.loMs && actualMs <= f.hiMs;
+    if (actualMs > 0) {
+      final need = f.predMs >= actualMs
+          ? (f.predMs / actualMs - 1.0)
+          : (1.0 - f.predMs / actualMs);
+      final list = f.screenOn ? onQNeed : offQNeed;
+      list.add(_clamp(need, 0.0, 2.0));
+      if (list.length > 200) list.removeAt(0);
+    }
     accN++;
     accSumAbs += err.abs();
     if (covered) accCovered++;
@@ -1954,7 +1980,7 @@ class LearningEngine {
     if (prevTs != null && s.ts == prevTs && lastId > 0 && s.id <= lastId) return;
     _resolvePending(s);
     _handleCharge(s);
-    _handleWindows(s);
+    _handleIntervals(s);
     _maybeLogDischargeForecast(s);
     lastSampleTs = s.ts;
     lastSampleLevel = s.level;
@@ -1997,9 +2023,19 @@ class LearningEngine {
         'slotApp': slotApp,
         'onScores': onScores,
         'offScores': offScores,
+        'onQNeed': onQNeed,
+        'offQNeed': offQNeed,
         'onResidVar': onResidVar,
         'offResidVar': offResidVar,
-        'open': open?.toJson(),
+        'drops': {'on': onDrops, 'off': offDrops},
+        'cal': {
+          'onMs': calOnMs,
+          'onDrop': calOnDrop,
+          'onPred': calOnPred,
+          'offMs': calOffMs,
+          'offDrop': calOffDrop,
+          'offPred': calOffPred,
+        },
         'lastSample': lastSample?.toJson(),
         'chargeRates': chargeRates,
         'chargeNs': chargeNs,
@@ -2038,6 +2074,8 @@ class LearningEngine {
           priorVar: _onPriorVar,
           sigma2: kOnSigma2,
           lambda: kOnLambda,
+          thetaMin: _onThetaMin,
+          thetaMax: _onThetaMax,
         );
       }
       if (j['off'] is Map) {
@@ -2062,10 +2100,27 @@ class LearningEngine {
       for (final v in (j['offScores'] as List?) ?? const []) {
         e.offScores.add((v as num).toDouble());
       }
+      for (final v in (j['onQNeed'] as List?) ?? const []) {
+        e.onQNeed.add((v as num).toDouble());
+      }
+      for (final v in (j['offQNeed'] as List?) ?? const []) {
+        e.offQNeed.add((v as num).toDouble());
+      }
       e.onResidVar = ((j['onResidVar'] as num?)?.toDouble() ?? 9.0).clamp(0.05, 400.0);
       e.offResidVar = ((j['offResidVar'] as num?)?.toDouble() ?? 4.0).clamp(0.01, 100.0);
-      if (j['open'] is Map) {
-        e.open = OpenWindow.fromJson(Map<String, dynamic>.from(j['open'] as Map));
+      final drops = j['drops'];
+      if (drops is Map) {
+        e.onDrops = (drops['on'] as num?)?.toInt() ?? 0;
+        e.offDrops = (drops['off'] as num?)?.toInt() ?? 0;
+      }
+      final cal = j['cal'];
+      if (cal is Map) {
+        e.calOnMs = (cal['onMs'] as num?)?.toDouble() ?? 0;
+        e.calOnDrop = (cal['onDrop'] as num?)?.toDouble() ?? 0;
+        e.calOnPred = (cal['onPred'] as num?)?.toDouble() ?? 0;
+        e.calOffMs = (cal['offMs'] as num?)?.toDouble() ?? 0;
+        e.calOffDrop = (cal['offDrop'] as num?)?.toDouble() ?? 0;
+        e.calOffPred = (cal['offPred'] as num?)?.toDouble() ?? 0;
       }
       if (j['lastSample'] is Map) {
         e.lastSample = TelemetrySample.fromJson(Map<String, dynamic>.from(j['lastSample'] as Map));
